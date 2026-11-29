@@ -2,7 +2,9 @@
 
 #include <catboost/libs/data/data_provider_builders.h>
 #include <catboost/libs/model/cpu/evaluator.h>
+#include <catboost/libs/model/hash.h>
 #include <catboost/libs/model/model.h>
+#include <catboost/libs/model/static_ctr_provider.h>
 #include <catboost/libs/train_lib/train_model.h>
 #include <catboost/private/libs/text_features/ut/lib/text_features_data.h>
 
@@ -12,6 +14,46 @@
 
 using namespace NCB;
 using namespace NCB::NModelEvaluation;
+
+Y_UNIT_TEST_SUITE(TCtrBucketLookup) {
+    Y_UNIT_TEST(AdjacentCtrsWithSharedAndDistinctTables) {
+        TStaticCtrProvider provider;
+        TVector<TCatFeature> features;
+        features.emplace_back(true, 0, 0, "cat");
+        provider.SetupBinFeatureIndexes({}, {}, features);
+
+        TModelCtr counter;
+        counter.Base.Projection.CatFeatures.push_back(0);
+        counter.Base.CtrType = ECtrType::Counter;
+        auto otherPrior = counter;
+        otherPrior.PriorNum = 1;
+        auto frequency = counter;
+        frequency.Base.CtrType = ECtrType::FeatureFreq;
+
+        auto addTable = [&](const TModelCtr& ctr, ui32 key, int count) {
+            TCtrValueTable table;
+            table.ModelCtrBase = ctr.Base;
+            table.CounterDenominator = 4;
+            const auto index = table.GetIndexHashBuilder(1).AddIndex(CalcHash(0, key));
+            table.AllocateBlobAndGetArrayRef<int>(1)[index] = count;
+            provider.AddCtrCalcerData(std::move(table));
+        };
+        addTable(counter, 11, 3);
+        addTable(frequency, 22, 2);
+
+        // The same two documents switch hit/miss positions in the second table.
+        const TVector<TModelCtr> ctrs = {counter, otherPrior, frequency};
+        const TVector<ui32> docs = {11, 22};
+        TVector<float> actual(ctrs.size() * docs.size());
+        provider.CalcCtrs(ctrs, {}, docs, docs.size(), MakeArrayRef(actual));
+        const TVector<float> expected = {
+            counter.Calc(3, 4), counter.Calc(0, 4),
+            otherPrior.Calc(3, 4), otherPrior.Calc(0, 4),
+            frequency.Calc(0, 4), frequency.Calc(2, 4)
+        };
+        UNIT_ASSERT_EQUAL(expected, actual);
+    }
+}
 
 const TVector<TVector<float>> DATA = {
     {0.f, 0.f, 0.f},
