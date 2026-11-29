@@ -409,18 +409,22 @@ enum EUTF8Detect {
     ASCII
 };
 
+template <StrictUTF8 strictMode = StrictUTF8::No>
 EUTF8Detect UTF8Detect(const char* s, size_t len);
 
-inline EUTF8Detect UTF8Detect(const TStringBuf input) {
-    return UTF8Detect(input.data(), input.size());
+template <StrictUTF8 strictMode = StrictUTF8::No>
+EUTF8Detect UTF8Detect(const TStringBuf input) {
+    return UTF8Detect<strictMode>(input.data(), input.size());
 }
 
-inline bool IsUtf(const char* input, size_t len) {
-    return UTF8Detect(input, len) != NotUTF8;
+template <StrictUTF8 strictMode = StrictUTF8::No>
+bool IsUtf(const char* input, size_t len) {
+    return UTF8Detect<strictMode>(input, len) != NotUTF8;
 }
 
-inline bool IsUtf(const TStringBuf input) {
-    return IsUtf(input.data(), input.size());
+template <StrictUTF8 strictMode = StrictUTF8::No>
+bool IsUtf(const TStringBuf input) {
+    return IsUtf<strictMode>(input.data(), input.size());
 }
 
 //! returns true, if result is not the same as input, and put it in newString
