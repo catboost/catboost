@@ -18,8 +18,10 @@ import sklearn.utils.estimator_checks
 from catboost import (
     CatBoost,
     CatBoostClassifier,
+    CatBoostError,
     CatBoostRegressor,
     CatBoostRanker,
+    CatBoostValueError,
     Pool,
     cv
 )
@@ -108,6 +110,17 @@ def test_sklearn_estimator_api_compatibility(estimator, check):
                 pytest.xfail('TODO: https://github.com/catboost/catboost/issues/3005')
 
     check(estimator)
+
+
+@pytest.mark.parametrize('estimator', [CatBoostClassifier, CatBoostRegressor])
+def test_fit_single_sample_invalid_input_error(estimator):
+    model = estimator(iterations=1, thread_count=1, verbose=False, allow_writing_files=False)
+
+    with pytest.raises(CatBoostValueError, match='1 sample') as exc_info:
+        model.fit([[1.0]], [0])
+
+    assert isinstance(exc_info.value, CatBoostError)
+    assert isinstance(exc_info.value, ValueError)
 
 
 @pytest.mark.parametrize('estimator', [CatBoostClassifier, CatBoostRegressor])

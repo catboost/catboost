@@ -93,6 +93,10 @@ fspath = _catboost.fspath
 _eval_metric_util = _catboost._eval_metric_util
 
 
+class CatBoostValueError(CatBoostError, ValueError):
+    """CatBoost error caused by an invalid input value."""
+
+
 logger = logging.getLogger(__name__)
 
 _configure_malloc()
@@ -2800,7 +2804,9 @@ class CatBoost(_CatBoostBase):
                 except CatBoostError as error:
                     # Explicit or existing quantization borders can make a single sample trainable.
                     if train_pool.num_row() == 1 and str(error).endswith("All features are either constant or ignored."):
-                        raise ValueError("Cannot fit CatBoost on 1 sample: all features are either constant or ignored.") from error
+                        raise CatBoostValueError(
+                            "Cannot fit CatBoost on 1 sample: all features are either constant or ignored."
+                        ) from error
                     raise
 
             # Have property feature_importance possibly set
