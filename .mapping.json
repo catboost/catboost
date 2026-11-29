@@ -1505,6 +1505,7 @@
   "ci/extract_release_changelog.py":"catboost/github_toplevel/ci/extract_release_changelog.py",
   "ci/fixup_python_version.py":"catboost/github_toplevel/ci/fixup_python_version.py",
   "ci/fixups_for_freebsd.sh":"catboost/github_toplevel/ci/fixups_for_freebsd.sh",
+  "ci/install_r_packages.R":"catboost/github_toplevel/ci/install_r_packages.R",
   "ci/prepare_release_artifacts.py":"catboost/github_toplevel/ci/prepare_release_artifacts.py",
   "ci/toolchains/brew_clang_15.toolchain":"catboost/github_toplevel/ci/toolchains/brew_clang_15.toolchain",
   "ci/toolchains/clangs.toolchain":"catboost/github_toplevel/ci/toolchains/clangs.toolchain",
