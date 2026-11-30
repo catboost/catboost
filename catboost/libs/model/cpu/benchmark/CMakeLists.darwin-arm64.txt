@@ -18,7 +18,7 @@ add_executable(benchmark)
 target_link_libraries(benchmark PUBLIC
   contrib-libs-cxxsupp
   yutil
-  build-cow-on
+  build-cow-off
   cpp-testing-gbenchmark
   catboost-libs-model
 )

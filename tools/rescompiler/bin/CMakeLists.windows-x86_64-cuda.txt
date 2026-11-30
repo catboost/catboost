@@ -18,7 +18,7 @@ add_executable(rescompiler)
 target_link_libraries(rescompiler PUBLIC
   contrib-libs-cxxsupp
   yutil
-  build-cow-on
+  build-cow-off
   library-cpp-cpuid_check
   library-cpp-resource
 )

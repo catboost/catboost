@@ -21,7 +21,7 @@ target_link_libraries(triecompiler PUBLIC
   contrib-libs-linux-headers
   contrib-libs-cxxsupp
   yutil
-  build-cow-on
+  build-cow-off
   tools-triecompiler-lib
 )
 
