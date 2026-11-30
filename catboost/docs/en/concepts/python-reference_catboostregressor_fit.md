@@ -260,6 +260,8 @@ The validation dataset or datasets used for the following processes:
 - the best iteration selection
 - monitoring metrics' changes
 
+When you pass multiple validation datasets, the overfitting detector and best iteration selection use the last dataset in the list. Metrics are tracked separately for each validation dataset.
+
 **Default value**
 
 - {{ python-type--pool }}
