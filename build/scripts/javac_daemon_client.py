@@ -539,8 +539,14 @@ _RESOURCE_JVM_PREFIXES = (
 # distinct flagset hash and thus its own cold side-daemon, defeating the daemon
 # entirely.  The daemon JVM uses its own startup tmpdir for scratch, which is
 # correct.  Checked before the "-D" semantic branch below so it wins.
+# -XX:TieredStopAtLevel / -XX:ReservedCodeCacheSize are cold-subprocess JIT
+# tuning flags (KOTLINC_COLD_C1 in java.conf).  A long-lived warm daemon runs
+# with its own JIT/code-cache configuration and must not fall back to a cold
+# subprocess when a module opts in.
 _IGNORABLE_JVM_PREFIXES = (
     "-XX:ActiveProcessorCount",
+    "-XX:TieredStopAtLevel",
+    "-XX:ReservedCodeCacheSize",
     "-Djava.io.tmpdir",
 )
 
