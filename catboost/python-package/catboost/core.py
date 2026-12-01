@@ -85,7 +85,14 @@ _NumpyAwareEncoder = _catboost._NumpyAwareEncoder
 FeaturesData = _catboost.FeaturesData
 _have_equal_features = _catboost._have_equal_features
 SPARSE_MATRIX_TYPES = _catboost.SPARSE_MATRIX_TYPES
-SPARSE_ARRAY_TYPE = getattr(scipy.sparse, 'sparray', ())
+SPARSE_ARRAY_TYPES = (
+    scipy.sparse.csr_array,
+    scipy.sparse.coo_array,
+    scipy.sparse.bsr_array,
+    scipy.sparse.csc_array,
+    scipy.sparse.dok_array,
+    scipy.sparse.lil_array,
+) if hasattr(scipy.sparse, 'sparray') else ()
 MultiTargetCustomMetric = _catboost.MultiTargetCustomMetric
 MultiTargetCustomObjective = _catboost.MultiTargetCustomObjective
 MultiRegressionCustomMetric = _catboost.MultiTargetCustomMetric  # for compatibility
@@ -630,23 +637,6 @@ def plot_features_selection_loss_graphs(summary):
     return result
 
 
-def _sparse_array_to_matrix(data):
-    if data.ndim != 2:
-        raise CatBoostError("Input sparse array must be two-dimensional, got shape {}".format(data.shape))
-    if data.format == 'csc':
-        matrix = scipy.sparse.csc_matrix(data)
-    else:
-        data = data.tocsr()
-        # The CSR matrix constructor selects int32 indices when the shape and offsets fit.
-        matrix = scipy.sparse.csr_matrix((data.data, data.indices, data.indptr), shape=data.shape)
-        if matrix.indices.dtype != np.int32:
-            raise CatBoostError("Sparse CSR input exceeds the supported 32-bit index range")
-    if not matrix.has_canonical_format:
-        matrix = matrix.copy()
-        matrix.sum_duplicates()
-    return matrix
-
-
 class Pool(_PoolBase):
     """
     Pool used in CatBoost as a data structure to train model from.
@@ -688,6 +678,7 @@ class Pool(_PoolBase):
         ----------
         data : list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame or scipy.sparse array or matrix or FeaturesData or string or os.PathLike
             Data source of Pool.
+            SciPy sparse arrays and matrices are supported in CSR, COO, BSR, CSC, DOK and LIL formats.
             If list or numpy.ndarrays or pandas.DataFrame or pandas.Series or polars.DataFrame,
               giving 2 dimensional array like data.
             If FeaturesData - see FeaturesData description for details, 'cat_features' and 'feature_names'
@@ -820,8 +811,10 @@ class Pool(_PoolBase):
         """
         with log_fixup(log_cout, log_cerr):
             if data is not None:
-                if isinstance(data, SPARSE_ARRAY_TYPE):
-                    data = _sparse_array_to_matrix(data)
+                if isinstance(data, SPARSE_ARRAY_TYPES):
+                    if data.ndim != 2:
+                        raise CatBoostError("Input sparse array must be two-dimensional, got shape {}".format(data.shape))
+                    data = getattr(scipy.sparse, data.format + '_matrix')(data)
                 self._check_data_type(data)
                 self._check_data_empty(data)
                 if pairs is not None and isinstance(data, PATH_TYPES) != isinstance(pairs, PATH_TYPES):
@@ -2283,6 +2276,8 @@ class _CatBoostBase(object):
                 ' https://github.com/catboost/catboost/issues/2995',
             'check_do_not_raise_errors_in_init_or_set_params':
                 'TODO: https://github.com/catboost/catboost/issues/2997',
+            'check_estimator_sparse_array':
+                'CatBoost does not support scipy.sparse.dia_array',
             'check_estimator_sparse_matrix':
                 'CatBoost does not support scipy.sparse.dia_matrix',
             'check_estimators_empty_data_messages':
@@ -2375,8 +2370,6 @@ class _CatBoostBase(object):
                     'check_classifier_data_not_an_array':
                         'TODO: not all array-like data is supported.'
                         ' https://github.com/catboost/catboost/issues/2994',
-                    'check_estimator_sparse_array':
-                        'Multiclass predictions have shape (n_samples, 1)',
                     'check_classifiers_one_label':
                         'TODO: raise ValueError instead of generic CatBoostError.'
                         ' https://github.com/catboost/catboost/issues/2996',
@@ -2575,7 +2568,7 @@ def _params_type_cast(params):
 
 
 def _is_data_single_object(data):
-    if isinstance(data, (Pool, FeaturesData, pd.DataFrame, SPARSE_MATRIX_TYPES, SPARSE_ARRAY_TYPE)):
+    if isinstance(data, (Pool, FeaturesData, pd.DataFrame, SPARSE_MATRIX_TYPES, SPARSE_ARRAY_TYPES)):
         return False
     if not isinstance(data, ARRAY_TYPES):
         raise CatBoostError(

@@ -9523,42 +9523,35 @@ def test_fit_on_scipy_sparse_spmatrix(features_dtype, features_density):
 
 
 @pytest.mark.skipif(not hasattr(scipy.sparse, 'sparray'), reason='SciPy sparse arrays are unavailable')
-@pytest.mark.parametrize('array_format', ['bsr', 'coo', 'csc', 'csr', 'dia', 'dok', 'lil'])
+@pytest.mark.parametrize('array_format', ['bsr', 'coo', 'csc', 'csr', 'dok', 'lil'])
 def test_scipy_sparse_array_input(array_format):
     features = [[0, 2], [1, 0], [0, 3], [4, 0]]
     labels = [0, 1, 0, 1]
-    matrix = scipy.sparse.csr_matrix(features)
+    matrix = getattr(scipy.sparse, array_format + '_matrix')(features)
     array = getattr(scipy.sparse, array_format + '_array')(features)
     params = dict(iterations=3, thread_count=1, verbose=False, allow_writing_files=False)
-    expected = CatBoostClassifier(**params).fit(matrix, labels).predict_proba(matrix)
-    model = CatBoostClassifier(**params).fit(array, labels)
+    reference = CatBoostClassifier(**params).fit(matrix, labels, eval_set=(matrix, labels))
+    model = CatBoostClassifier(**params).fit(array, labels, eval_set=(array, labels))
 
+    assert model.get_evals_result() == reference.get_evals_result()
+    expected = reference.predict_proba(matrix)
     np.testing.assert_array_equal(model.predict_proba(array), expected)
     np.testing.assert_array_equal(model.predict_proba(Pool(array)), expected)
 
 
 @pytest.mark.skipif(not hasattr(scipy.sparse, 'sparray'), reason='SciPy sparse arrays are unavailable')
-def test_scipy_sparse_array_csr_indices():
+def test_scipy_sparse_array_csr_unsupported_indices_type():
     array = scipy.sparse.csr_array([[0, 2], [1, 0]])
     array.indices = array.indices.astype(np.int64)
     array.indptr = array.indptr.astype(np.int64)
-    assert Pool(array).shape == array.shape
-    assert array.indices.dtype == np.int64
-
-    too_wide = scipy.sparse.csr_array(([1], ([0], [2**31])), shape=(1, 2**31 + 1))
-    with pytest.raises(CatBoostError, match='32-bit index range'):
-        Pool(too_wide)
+    with pytest.raises(AssertionError, match='Type of indices in CSR sparse arrays must be int32'):
+        Pool(array)
 
 
 @pytest.mark.skipif(not hasattr(scipy.sparse, 'sparray'), reason='SciPy sparse arrays are unavailable')
-@pytest.mark.parametrize('array_format', ['csr', 'csc'])
-def test_scipy_sparse_array_duplicate_indices(array_format):
-    constructor = getattr(scipy.sparse, array_format + '_array')
-    array = constructor(([1, 2, 0, 1, 1], [1, 1, 0, 0, 1], [0, 3, 5]), shape=(2, 2))
-    original = array.copy()
-    np.testing.assert_array_equal(Pool(array).get_features(), original.toarray())
-    np.testing.assert_array_equal(array.indices, original.indices)
-    np.testing.assert_array_equal(array.data, original.data)
+def test_scipy_sparse_array_unsupported_dia():
+    with pytest.raises(CatBoostError, match='Invalid data type'):
+        Pool(scipy.sparse.dia_array([[0, 2], [1, 0]]))
 
 
 def test_scipy_sparse_array_invalid_dimension():
