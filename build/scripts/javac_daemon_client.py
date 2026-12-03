@@ -338,18 +338,25 @@ def compile_and_jar(
 
 
 def compile_kotlin(javac_bin: str, kotlin_compiler: str, kotlinc_args: list,
-                   jvm_launcher_flags: list = None) -> tuple:
+                   jvm_launcher_flags: list = None,
+                   subprocess_jvm_flags: list = None) -> tuple:
     """
     Run the Kotlin compiler in-process inside the daemon.
 
-    kotlin_compiler    — absolute path to kotlin-compiler(-embeddable).jar
-    kotlinc_args       — kotlinc compiler arguments (post-'-jar'):
-                         [-classpath cp] [-d out] [srcs...]
-    jvm_launcher_flags — the pre-'-jar' JVM launcher flags from the original
-                         ``java <flags> -jar kotlin-compiler.jar`` command line:
-                         -D props, --enable-native-access, --sun-misc-unsafe-
-                         memory-access, etc.  These configure the kotlinc JVM,
-                         not the compiler args.
+    kotlin_compiler      — absolute path to kotlin-compiler(-embeddable).jar
+    kotlinc_args         — kotlinc compiler arguments (post-'-jar'):
+                           [-classpath cp] [-d out] [srcs...]
+    jvm_launcher_flags   — the pre-'-jar' JVM launcher flags from the original
+                           ``java <flags> -jar kotlin-compiler.jar`` command line:
+                           -D props, --enable-native-access, --sun-misc-unsafe-
+                           memory-access, etc.  These configure the kotlinc JVM,
+                           not the compiler args.
+    subprocess_jvm_flags — JVM flags that apply ONLY when launching a standalone
+                           kotlinc subprocess (e.g. KOTLINC_COLD_C1 flags like
+                           -XX:TieredStopAtLevel=1, -XX:ReservedCodeCacheSize=512m,
+                           -Xss8m).  Not applied to the warm daemon; prepended
+                           before *jvm_launcher_flags* on subprocess fallback so
+                           explicit module flags still take precedence.
 
     Launcher flags are classified by _route:
       * -D props and other semantic launcher flags are folded into the daemon
@@ -361,18 +368,20 @@ def compile_kotlin(javac_bin: str, kotlin_compiler: str, kotlinc_args: list,
       * a resource launcher flag (-Xss/-Xmx/-XX:) forces a subprocess fallback.
 
     Returns (exit_code, stderr_bytes).
-    Falls back to a subprocess ``java <flags> -jar kotlin_compiler`` call when
-    the daemon is unavailable or returns RC_NO_KOTLIN_SLOT (99).
+    Falls back to a subprocess ``java <subprocess flags> <flags> -jar kotlin_compiler``
+    call when the daemon is unavailable or returns RC_NO_KOTLIN_SLOT (99).
     """
     _RC_NO_KOTLIN_SLOT = 99
     jvm_launcher_flags = jvm_launcher_flags or []
+    subprocess_jvm_flags = subprocess_jvm_flags or []
 
     try:
         semantic_jvm = _route(jvm_launcher_flags)
     except _ResourceFlagFallback as e:
         sys.stderr.write(f"[javac-daemon] compile_kotlin subprocess fallback: {e}\n")
         return _fallback_compile_kotlin(
-            javac_bin, kotlin_compiler, kotlinc_args, jvm_launcher_flags)
+            javac_bin, kotlin_compiler, kotlinc_args, jvm_launcher_flags,
+            subprocess_jvm_flags=subprocess_jvm_flags)
 
     # "-D" props must also reach the daemon so it applies them via
     # System.setProperty before invoking kotlinc.  Forward them on the wire (the
@@ -386,23 +395,28 @@ def compile_kotlin(javac_bin: str, kotlin_compiler: str, kotlinc_args: list,
         rc, stderr = _via_daemon(javac_bin, daemon_args, semantic_jvm)
         if rc == _RC_NO_KOTLIN_SLOT:
             return _fallback_compile_kotlin(
-                javac_bin, kotlin_compiler, kotlinc_args, jvm_launcher_flags)
+                javac_bin, kotlin_compiler, kotlinc_args, jvm_launcher_flags,
+                subprocess_jvm_flags=subprocess_jvm_flags)
         return rc, stderr
     except Exception as e:
         sys.stderr.write(f"[javac-daemon] compile_kotlin falling back to subprocess: {e}\n")
         return _fallback_compile_kotlin(
-            javac_bin, kotlin_compiler, kotlinc_args, jvm_launcher_flags)
+            javac_bin, kotlin_compiler, kotlinc_args, jvm_launcher_flags,
+            subprocess_jvm_flags=subprocess_jvm_flags)
 
 
 def _fallback_compile_kotlin(javac_bin: str, kotlin_compiler: str, kotlinc_args: list,
-                             jvm_launcher_flags: list = None) -> tuple:
+                             jvm_launcher_flags: list = None,
+                             subprocess_jvm_flags: list = None) -> tuple:
     """Subprocess fallback for compile_kotlin.
 
-    Reconstructs the original launch: java <launcher flags> -jar kc.jar <args>.
+    Reconstructs the subprocess launch:
+    java <subprocess flags> <launcher flags> -jar kc.jar <args>.
     """
     java_bin = os.path.join(_jdk_root(javac_bin), "bin", "java")
     jvm_launcher_flags = jvm_launcher_flags or []
-    cmd = [java_bin] + jvm_launcher_flags + ["-jar", kotlin_compiler] + kotlinc_args
+    subprocess_jvm_flags = subprocess_jvm_flags or []
+    cmd = [java_bin] + subprocess_jvm_flags + jvm_launcher_flags + ["-jar", kotlin_compiler] + kotlinc_args
     p = subprocess.Popen(cmd, stderr=subprocess.PIPE)
     _, err = p.communicate()
     return p.returncode, err
@@ -539,14 +553,8 @@ _RESOURCE_JVM_PREFIXES = (
 # distinct flagset hash and thus its own cold side-daemon, defeating the daemon
 # entirely.  The daemon JVM uses its own startup tmpdir for scratch, which is
 # correct.  Checked before the "-D" semantic branch below so it wins.
-# -XX:TieredStopAtLevel / -XX:ReservedCodeCacheSize are cold-subprocess JIT
-# tuning flags (KOTLINC_COLD_C1 in java.conf).  A long-lived warm daemon runs
-# with its own JIT/code-cache configuration and must not fall back to a cold
-# subprocess when a module opts in.
 _IGNORABLE_JVM_PREFIXES = (
     "-XX:ActiveProcessorCount",
-    "-XX:TieredStopAtLevel",
-    "-XX:ReservedCodeCacheSize",
     "-Djava.io.tmpdir",
 )
 
