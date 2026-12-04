@@ -103,6 +103,10 @@ struct IYsonConsumer
     virtual void OnRaw(TStringBuf yson, EYsonType type) = 0;
 
     // Extension methods.
+    //! Inserts YSON-serialized node or fragment.
+    /*!
+     *  \param yson Serialized data; must be non-null.
+     */
     void OnRaw(const TYsonStringBuf& yson);
 };
 
