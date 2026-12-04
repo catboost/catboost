@@ -17,5 +17,8 @@ public:
     virtual TBlob ObjectBlobByKey(const TStringBuf key) const = 0;
     virtual TBlob BlobByKey(const TStringBuf key) const = 0;
     virtual bool Compressed() const = 0;
-    virtual THashSet<TStringBuf> FilterByPrefix(TStringBuf prefix, TStringBuf suffix) const;
 };
+
+namespace NModelsArchive {
+    THashSet<TString> FilterKeys(const IModelsArchiveReader& reader, TStringBuf prefix, TStringBuf suffix);
+}
