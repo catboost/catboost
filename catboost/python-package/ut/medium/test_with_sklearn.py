@@ -1,5 +1,6 @@
 import os
 import sys
+from pathlib import Path
 from typing import Dict
 
 import pytest
@@ -136,8 +137,8 @@ def test_fit_single_sample_from_quantized_pool(estimator):
 
 
 @pytest.mark.parametrize('estimator', [CatBoostClassifier, CatBoostRegressor])
-def test_fit_single_sample_with_input_borders(estimator, tmp_path):
-    borders_file = tmp_path / 'borders.tsv'
+def test_fit_single_sample_with_input_borders(estimator):
+    borders_file = Path(test_output_path('single_sample_input_borders.tsv'))
     borders_file.write_text('0\t0.5\n', encoding='utf-8')
     model = estimator(iterations=1, thread_count=1, verbose=False,
                       allow_writing_files=False, allow_const_label=True,
