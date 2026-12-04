@@ -128,28 +128,13 @@ namespace NHnsw {
     static_assert(sizeof(TPackedIndexHeader) == 40);
 
     /**
-     * @brief Everything needed to address the rows of one level: the row width and the offset of
-     * the level's first row, measured in bits from the start of the payload.
-     */
-    struct TNeighborLevelLayout {
-        ui32 NumNeighbors = 0;
-        ui64 BitOffset = 0;
-    };
-
-    /**
-     * @brief The shape of one level as derived from a graph header: its row count on top of the
-     * addressing a reader needs.
-     *
-     * A reader that only reports level pointers cannot know the row counts, which is why they are
-     * kept out of TNeighborLevelLayout instead of being left unfilled in it.
+     * @brief Row count, row width, and bit offset of one level in the graph payload.
      */
     struct TNeighborLevelGeometry {
         ui32 NumItems = 0;
         ui32 NumNeighbors = 0;
         ui64 BitOffset = 0;
     };
-
-    TVector<TNeighborLevelLayout> ToLevelLayouts(const TVector<TNeighborLevelGeometry>& geometry);
 
     /**
      * @brief Bits needed to hold any id of a graph of @p numItems items. Never zero, never over 32.

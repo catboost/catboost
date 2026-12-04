@@ -27,29 +27,14 @@ namespace NHnsw {
             ENeighborIdFormat format,
             const ui8* payload,
             const ui32 bitsPerId,
-            const TNeighborLevelLayout& level
+            const TNeighborLevelGeometry& level
         )
-            : Format(format)
-            , Payload(payload)
-            , Ui32Base(
-                format == ENeighborIdFormat::Ui32
-                ? reinterpret_cast<const ui32*>(payload + (level.BitOffset >> 3))
-                : nullptr
-            )
-            , LevelBitOffset(level.BitOffset)
-            , RowBitStride(ui64(level.NumNeighbors) * bitsPerId)
-            , NumNeighbors(level.NumNeighbors)
-            , BitsPerId(bitsPerId)
+            : TLevelRows(format, payload, bitsPerId, level.NumNeighbors, level.BitOffset)
         {
         }
 
         TLevelRows(const ui32* level, const ui32 numNeighbors)
-            : TLevelRows(
-                ENeighborIdFormat::Ui32,
-                reinterpret_cast<const ui8*>(level),
-                32,
-                TNeighborLevelLayout{.NumNeighbors = numNeighbors, .BitOffset = 0}
-            )
+            : TLevelRows(ENeighborIdFormat::Ui32, reinterpret_cast<const ui8*>(level), 32, numNeighbors, 0)
         {
         }
 
@@ -114,7 +99,41 @@ namespace NHnsw {
             return GetPackedRow(id, scratch);
         }
 
+        void PrefetchRow(ui32 id) const {
+            if (!RowBitStride) {
+                return;
+            }
+            const ui64 firstBit = RowBitOffset(id);
+            const auto* begin = Payload + (firstBit >> 3);
+            const auto* end = Payload + ((firstBit + RowBitStride - 1) >> 3);
+            for (size_t offset = 0; offset <= static_cast<size_t>(end - begin); offset += 64) {
+                Y_PREFETCH_READ(begin + offset, 1);
+            }
+            Y_PREFETCH_READ(end, 1);
+        }
+
     private:
+        TLevelRows(
+            ENeighborIdFormat format,
+            const ui8* payload,
+            ui32 bitsPerId,
+            ui32 numNeighbors,
+            ui64 levelBitOffset
+        )
+            : Format(format)
+            , Payload(payload)
+            , Ui32Base(
+                format == ENeighborIdFormat::Ui32
+                ? reinterpret_cast<const ui32*>(payload + (levelBitOffset >> 3))
+                : nullptr
+            )
+            , LevelBitOffset(levelBitOffset)
+            , RowBitStride(ui64(numNeighbors) * bitsPerId)
+            , NumNeighbors(numNeighbors)
+            , BitsPerId(bitsPerId)
+        {
+        }
+
         TNeighborsView GetPackedRow(const ui32 id, TVector<ui32>& scratch) const {
             return DispatchByFormat(Format, [&]<ENeighborIdFormat F>() { return GetRowAs<F>(id, scratch); });
         }
