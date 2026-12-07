@@ -230,7 +230,7 @@ jobs:
           New-Item -Path .\3.12 -ItemType SymbolicLink -Value (Get-Item "$Env:RUNNER_TOOL_CACHE\Python\3.12.*\x64").FullName
           New-Item -Path .\3.13 -ItemType SymbolicLink -Value (Get-Item "$Env:RUNNER_TOOL_CACHE\Python\3.13.*\x64").FullName
           New-Item -Path .\3.14 -ItemType SymbolicLink -Value (Get-Item "$Env:RUNNER_TOOL_CACHE\Python\3.14.*\x64").FullName
-          New-Item -Path .\3.15 -ItemType SymbolicLink -Value (Get-Item "$Env:RUNNER_TOOL_CACHE\Python\3.14.*\x64").FullName
+          New-Item -Path .\3.15 -ItemType SymbolicLink -Value (Get-Item "$Env:RUNNER_TOOL_CACHE\Python\3.15.*\x64").FullName
 
           foreach($PY_VER in '3.9','3.10','3.11','3.12','3.13','3.14','3.15') {
             & "$CMAKE_BUILD_ENV_ROOT\windows-x86_64\Python\$PY_VER\python.exe" -m pip install --upgrade pip setuptools numpy cython==3.0.12
