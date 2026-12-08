@@ -653,4 +653,153 @@ Y_UNIT_TEST_SUITE(THttpParser) {
             UNIT_ASSERT_VALUES_EQUAL(parser.DecodedContent(), "body");
         }
     }
+
+    // logs: B<code>; - begin, <chunk>; - chunk, E; - end
+    class TChunkCollector: public IHttpChunkConsumer {
+    public:
+        bool OnBegin(const THttpParser& parser) override {
+            Log += "B" + ToString(parser.RetCode()) + ";";
+            return true;
+        }
+
+        void OnChunk(TString&& chunk) override {
+            Log += chunk + ";";
+            Chunks.push_back(std::move(chunk));
+        }
+
+        void OnEnd() override {
+            Log += "E;";
+        }
+
+        TVector<TString> Chunks;
+        TString Log;
+    };
+
+    Y_UNIT_TEST(TChunkConsumerChunkedContent) {
+        const TStringBuf msg = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\n0123\r\n5\r\n45678\r\n0\r\n\r\n---";
+        {
+            TChunkCollector c;
+            THttpParser p;
+            p.SetChunkConsumer(&c);
+            UNIT_ASSERT(p.Parse(msg.data(), msg.size()));
+            UNIT_ASSERT_VALUES_EQUAL(c.Chunks, (TVector<TString>{"0123", "45678"}));
+            UNIT_ASSERT_VALUES_EQUAL(p.GetExtraDataSize(), 3u);
+
+            UNIT_ASSERT(Parse(p, "x")); // parsing after the end does not pass anything
+            UNIT_ASSERT_VALUES_EQUAL(c.Chunks.size(), 2u);
+        }
+        {
+            // parse by tiny blocks (1 byte)
+            TChunkCollector c;
+            THttpParser p;
+            p.SetChunkConsumer(&c);
+            const size_t size = msg.size() - 3;
+            for (size_t i = 0; i + 1 < size; ++i) {
+                UNIT_ASSERT(!p.Parse(msg.data() + i, 1));
+            }
+            UNIT_ASSERT(p.Parse(msg.data() + size - 1, 1));
+            UNIT_ASSERT_VALUES_EQUAL(c.Chunks, (TVector<TString>{"0123", "45678"}));
+        }
+    }
+
+    Y_UNIT_TEST(TChunkConsumerContentLength) {
+        TChunkCollector c;
+        THttpParser p;
+        p.SetChunkConsumer(&c);
+        UNIT_ASSERT(!Parse(p, "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n01234"));
+        UNIT_ASSERT(c.Chunks.empty());
+        UNIT_ASSERT(Parse(p, "56789--"));
+        UNIT_ASSERT_VALUES_EQUAL(c.Chunks, (TVector<TString>{"0123456789"})); // not chunked content is one blob
+        UNIT_ASSERT_VALUES_EQUAL(p.GetExtraDataSize(), 2u);
+    }
+
+    Y_UNIT_TEST(TChunkConsumerEmptyContent) {
+        for (TStringBuf msg : {
+                 "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"sv,
+                 "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"sv,
+                 "HTTP/1.1 304 Not Modified\r\nContent-Length: 1234\r\n\r\n"sv,
+             }) {
+            TChunkCollector c;
+            THttpParser p;
+            p.SetChunkConsumer(&c);
+            UNIT_ASSERT(p.Parse(msg.data(), msg.size()));
+            UNIT_ASSERT(c.Chunks.empty());
+        }
+    }
+
+    Y_UNIT_TEST(TChunkConsumerContentToEof) {
+        {
+            TChunkCollector c;
+            THttpParser p;
+            p.SetChunkConsumer(&c);
+            UNIT_ASSERT(!Parse(p, "HTTP/1.1 200 OK\r\n\r\nabc"));
+            UNIT_ASSERT(!Parse(p, "de"));
+            UNIT_ASSERT(p.Parse("", 0));
+            UNIT_ASSERT_VALUES_EQUAL(c.Chunks, (TVector<TString>{"abcde"}));
+        }
+        {
+            TChunkCollector c;
+            THttpParser p;
+            p.SetChunkConsumer(&c);
+            UNIT_ASSERT(!Parse(p, "HTTP/1.1 200 OK\r\n\r\nabc"));
+            UNIT_ASSERT(p.TryFinishOnEof());
+            UNIT_ASSERT(p.TryFinishOnEof());
+            UNIT_ASSERT_VALUES_EQUAL(c.Chunks, (TVector<TString>{"abc"}));
+        }
+    }
+
+    Y_UNIT_TEST(TChunkConsumerEvents) {
+        const TStringBuf msg = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\n2\r\nbb\r\n0\r\n\r\n";
+        TChunkCollector c;
+        THttpParser p;
+        p.SetChunkConsumer(&c);
+        UNIT_ASSERT(p.Parse(msg.data(), msg.size()));
+        UNIT_ASSERT(Parse(p, "x")); // parsing after the end does not repeat the end
+        UNIT_ASSERT_VALUES_EQUAL(c.Log, "B200;a;bb;E;");
+    }
+
+    Y_UNIT_TEST(TChunkConsumerGetsNotDecodedContent) {
+        const TString encoded = CompressZstd("some body");
+        const TString msg = MakeEncodedResponse("zstd", encoded);
+
+        TChunkCollector c;
+        THttpParser p;
+        p.SetChunkConsumer(&c);
+        UNIT_ASSERT(p.Parse(msg.data(), msg.size()));
+        UNIT_ASSERT_VALUES_EQUAL(c.Chunks, (TVector<TString>{encoded}));
+        UNIT_ASSERT(p.Content().empty()); // taken by the consumer (and not decoded)
+        UNIT_ASSERT(p.DecodedContent().empty());
+    }
+
+    // takes the content of successful responses only
+    class TSuccessChunkCollector: public TChunkCollector {
+    public:
+        bool OnBegin(const THttpParser& parser) override {
+            return TChunkCollector::OnBegin(parser) && parser.RetCode() == 200;
+        }
+    };
+
+    Y_UNIT_TEST(TChunkConsumerDecides) {
+        const TString body = "some body";
+        const TString encoded = CompressZstd(body);
+        TString msg = MakeEncodedResponse("zstd", encoded);
+        {
+            TSuccessChunkCollector c;
+            THttpParser p;
+            p.SetChunkConsumer(&c);
+            UNIT_ASSERT(p.Parse(msg.data(), msg.size()));
+            UNIT_ASSERT_VALUES_EQUAL(c.Chunks, (TVector<TString>{encoded}));
+            UNIT_ASSERT(p.DecodedContent().empty());
+        }
+        SubstGlobal(msg, "HTTP/1.1 200", "HTTP/1.1 500");
+        {
+            TSuccessChunkCollector c;
+            THttpParser p;
+            p.SetChunkConsumer(&c);
+            UNIT_ASSERT(p.Parse(msg.data(), msg.size()));
+            UNIT_ASSERT_VALUES_EQUAL(c.Log, "B500;"); // no chunks, no end
+            UNIT_ASSERT_VALUES_EQUAL(p.Content(), encoded); // the content is collected and decoded as usual
+            UNIT_ASSERT_VALUES_EQUAL(p.DecodedContent(), body);
+        }
+    }
 }
