@@ -110,14 +110,14 @@ namespace NThreading {
 
     template <typename T, bool Extracting = false>
     struct TFutureAwaitable {
-        NThreading::TFuture<T> Future;
+        TFuture<T> Future;
 
-        TFutureAwaitable(const NThreading::TFuture<T>& future) noexcept requires (!Extracting)
+        TFutureAwaitable(const TFuture<T>& future) noexcept requires (!Extracting)
             : Future{future}
         {
         }
 
-        TFutureAwaitable(NThreading::TFuture<T>&& future) noexcept
+        TFutureAwaitable(TFuture<T>&& future) noexcept
             : Future{std::move(future)}
         {
         }
@@ -154,17 +154,17 @@ namespace NThreading {
     using TExtractingFutureAwaitable = TFutureAwaitable<T, true>;
 
     template <typename T>
-    auto operator co_await(const NThreading::TFuture<T>& future) noexcept {
-        return NThreading::TFutureAwaitable{future};
+    auto operator co_await(const TFuture<T>& future) noexcept {
+        return TFutureAwaitable{future};
     }
 
     template <typename T>
-    auto operator co_await(NThreading::TFuture<T>&& future) noexcept {
-        // Not TExtractingFutureAwaitable, because TFuture works like std::shared_future.
+    auto operator co_await(TFuture<T>&& future) noexcept {
+        // Not TExtractongFutureAwaitable, because TFuture works like std::shared_future.
         // auto value = co_await GetCachedFuture();
         // If GetCachedFuture stores a future in some cache and returns its copies,
         // then subsequent uses of co_await will return a moved-from value.
-        return NThreading::TFutureAwaitable{std::move(future)};
+        return TFutureAwaitable{std::move(future)};
     }
 
     template <typename T>
