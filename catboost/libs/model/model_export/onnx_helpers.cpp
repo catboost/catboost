@@ -58,8 +58,7 @@ void NCB::NOnnx::InitMetadata(
     opset->set_version(useTreeEnsemble ? 5 : 2);
 
     if (useTreeEnsemble || !model.ModelTrees->GetOneHotFeatures().empty()) {
-        // Concat belongs to the standard ONNX operator set. ONNX Runtime guarantees
-        // backward compatibility starting at standard-domain opset 7.
+        // Standard-domain operators handle numeric outputs and categorical input concatenation.
         auto* standardOpset = onnxModel->add_opset_import();
         standardOpset->set_domain("");
         standardOpset->set_version(useTreeEnsemble ? 11 : 7);
@@ -756,8 +755,9 @@ static void WriteNumericTreeEnsemble(
                 missing->Add(nanGoesRight);
                 falseLeaves->Add(childrenAreLeaves);
                 trueLeaves->Add(childrenAreLeaves);
-                falseNodes->Add(firstChild + 2 * offset);
-                trueNodes->Add(firstChild + 2 * offset + (depth != 0));
+                const i64 left = firstChild + 2 * offset;
+                falseNodes->Add(left);
+                trueNodes->Add(depth ? left + 1 : left);
             }
         }
 
@@ -841,7 +841,8 @@ static void AddBinaryOutputs(const TFullModel& model, const char* margin, onnx::
 static void ConvertNumericTreeEnsemble(const TFullModel& model, onnx::GraphProto* graph) {
     const auto& trees = *model.ModelTrees;
     const TString loss = model.GetLossFunctionName();
-    const bool classifier = !loss.empty() && IsClassificationObjective(loss);
+    const bool classifier = !loss.empty() && IsClassificationObjective(loss) &&
+        IsBinaryClassCompatibleMetric(ParseLossType(loss));
     CB_ENSURE(model.IsOblivious() && !model.HasCategoricalFeatures() && trees.GetDimensionsCount() == 1 &&
         (loss.empty() || classifier || IsRegressionObjective(loss)),
         "TreeEnsemble export supports symmetric numeric models for scalar regression or binary classification");

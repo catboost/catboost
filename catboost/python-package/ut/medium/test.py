@@ -1795,10 +1795,34 @@ def test_onnx_tree_ensemble(tmp_path, problem, nan_mode):
                                        model.predict_proba(rows), atol=1e-6)
 
 
-@pytest.mark.parametrize('kind', ['multiclass', 'categorical'])
+def test_onnx_tree_ensemble_constant_binary_score():
+    onnx = pytest.importorskip('onnx', minversion='1.16')
+    ort = pytest.importorskip('onnxruntime', minversion='1.21')
+    from catboost.utils import convert_to_onnx_object
+
+    x = np.arange(4, dtype=np.float32).reshape(-1, 1)
+    model = CatBoostClassifier(iterations=2, depth=0, verbose=False, thread_count=1)
+    model.fit(x, [False, True, False, True])
+    assert np.all(model.get_tree_leaf_counts() == 1)
+    np.testing.assert_array_equal(model.predict(x, prediction_type='RawFormulaVal'), np.zeros(len(x)))
+
+    for threshold in (0.0, 0.5, 1.0):
+        model.set_probability_threshold(threshold)
+        proto = convert_to_onnx_object(model, export_parameters={'onnx_use_tree_ensemble': True})
+        onnx.checker.check_model(proto, full_check=True)
+        session = ort.InferenceSession(proto.SerializeToString(), providers=['CPUExecutionProvider'])
+        predicted, probabilities = session.run(None, {'features': x})
+        np.testing.assert_array_equal(predicted, model.predict(x))
+        np.testing.assert_allclose([[row[0], row[1]] for row in probabilities], model.predict_proba(x))
+
+
+@pytest.mark.parametrize('kind', ['multiclass', 'multilabel', 'categorical'])
 def test_onnx_tree_ensemble_unsupported(kind, tmp_path):
     if kind == 'multiclass':
         model = CatBoostClassifier(iterations=2, verbose=False).fit([[0], [1], [2]], [0, 1, 2])
+    elif kind == 'multilabel':
+        model = CatBoostClassifier(iterations=2, loss_function='MultiLogloss', verbose=False).fit(
+            [[0], [1], [2], [3]], [[0, 1], [1, 0], [1, 1], [0, 0]])
     else:
         model = CatBoostClassifier(iterations=3, one_hot_max_size=3, verbose=False).fit(
             [['a'], ['b'], ['a'], ['b']], [0, 1, 0, 1], cat_features=[0])
