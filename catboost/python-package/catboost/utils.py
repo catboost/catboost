@@ -732,6 +732,8 @@ def convert_to_onnx_object(model, export_parameters=None, data=None, **kwargs):
                 The model_version component of onnx Model
             * onnx_doc_string : string
                 The doc_string component of onnx Model
+            * onnx_use_tree_ensemble : bool, default False
+                Export a symmetric numeric regressor or binary classifier using ai.onnx.ml TreeEnsemble (opset 5).
     data : catboost.Pool [default=None]
         Pool object containing categorical features hash to string mapping.
         Required for models with categorical features.

@@ -28,6 +28,7 @@
 #include <util/system/yassert.h>
 
 #include <cmath>
+#include <initializer_list>
 #include <limits>
 #include <numeric>
 
@@ -47,21 +48,21 @@ const TString TModeNode::LEAF = "LEAF";
 void NCB::NOnnx::InitMetadata(
     const TFullModel& model,
     const NJson::TJsonValue& userParameters,
-    onnx::ModelProto* onnxModel) {
+    onnx::ModelProto* onnxModel,
+    bool useTreeEnsemble) {
 
-    // Versions 4 and above essentially just introduce new types we don't need.
-    onnxModel->set_ir_version(3);
+    onnxModel->set_ir_version(useTreeEnsemble ? 10 : 3);
 
     onnx::OperatorSetIdProto* opset = onnxModel->add_opset_import();
     opset->set_domain(onnx::AI_ONNX_ML_DOMAIN);
-    opset->set_version(2);
+    opset->set_version(useTreeEnsemble ? 5 : 2);
 
-    if (!model.ModelTrees->GetOneHotFeatures().empty()) {
+    if (useTreeEnsemble || !model.ModelTrees->GetOneHotFeatures().empty()) {
         // Concat belongs to the standard ONNX operator set. ONNX Runtime guarantees
         // backward compatibility starting at standard-domain opset 7.
         auto* standardOpset = onnxModel->add_opset_import();
         standardOpset->set_domain("");
-        standardOpset->set_version(7);
+        standardOpset->set_version(useTreeEnsemble ? 11 : 7);
     }
 
     onnxModel->set_producer_name("CatBoost");
@@ -573,6 +574,12 @@ static TOnnxFeaturesLayout InitInputs(
 }
 
 
+static const TModelSplit& GetSplitAtLevel(const TModelTrees& trees, size_t treeIdx, int level) {
+    const auto& data = *trees.GetModelTreeData();
+    const auto offset = data.GetTreeStartOffsets()[treeIdx] + data.GetTreeSizes()[treeIdx] - 1 - level;
+    return trees.GetBinFeatures()[data.GetTreeSplits()[offset]];
+}
+
 static void AddTree(
     const TModelTrees& trees,
     i64 treeIdx,
@@ -584,8 +591,7 @@ static void AddTree(
 
     // Process splits
     for (auto depth : xrange(trees.GetModelTreeData()->GetTreeSizes()[treeIdx])) {
-        const auto& split = trees.GetBinFeatures()[
-            trees.GetModelTreeData()->GetTreeSplits()[trees.GetModelTreeData()->GetTreeStartOffsets()[treeIdx] + (trees.GetModelTreeData()->GetTreeSizes()[treeIdx] - 1 - depth)]];
+        const auto& split = GetSplitAtLevel(trees, treeIdx, depth);
 
         int splitFeatureIdx = 0;
         TString nodeMode;
@@ -686,17 +692,205 @@ static void AddTree(
 }
 
 
+// Opset 5 numbers interior nodes and leaves separately across the whole ensemble.
+static void WriteNumericTreeEnsemble(
+    const TModelTrees& trees,
+    const TOnnxFeaturesLayout& layout,
+    onnx::NodeProto* node) {
+
+    auto addInts = [node](const char* name) {
+        auto* attr = node->add_attribute();
+        attr->set_name(name);
+        attr->set_type(onnx::AttributeProto_AttributeType_INTS);
+        return attr->mutable_ints();
+    };
+    auto addTensor = [node](const char* name, onnx::TensorProto_DataType type) {
+        auto* attr = node->add_attribute();
+        attr->set_name(name);
+        attr->set_type(onnx::AttributeProto_AttributeType_TENSOR);
+        attr->mutable_t()->set_data_type(type);
+        return attr->mutable_t();
+    };
+
+    AddAttribute("n_targets", i64(1), node);
+    auto* roots = addInts("tree_roots");
+    auto* features = addInts("nodes_featureids");
+    auto* missing = addInts("nodes_missing_value_tracks_true");
+    auto* falseNodes = addInts("nodes_falsenodeids");
+    auto* trueNodes = addInts("nodes_truenodeids");
+    auto* falseLeaves = addInts("nodes_falseleafs");
+    auto* trueLeaves = addInts("nodes_trueleafs");
+    auto* targets = addInts("leaf_targetids");
+    auto* modes = addTensor("nodes_modes", onnx::TensorProto_DataType_UINT8);
+    auto* borders = addTensor("nodes_splits", onnx::TensorProto_DataType_DOUBLE);
+    auto* weights = addTensor("leaf_weights", onnx::TensorProto_DataType_DOUBLE);
+
+    const auto* data = trees.GetModelTreeData().Get();
+    for (auto treeIdx : xrange(trees.GetTreeCount())) {
+        const int depth = data->GetTreeSizes()[treeIdx];
+        const i64 leafCount = i64(1) << depth;
+        const i64 firstNode = features->size();
+        const i64 firstLeaf = targets->size();
+        roots->Add(firstNode);
+
+        // A depth-zero tree has one root whose two branches reference its only leaf.
+        for (int level = 0; level < Max(1, depth); ++level) {
+            int feature = 0;
+            double border = 0.0;
+            bool nanGoesRight = false;
+            if (depth) {
+                const auto& split = GetSplitAtLevel(trees, treeIdx, level);
+                CB_ENSURE(split.Type == ESplitType::FloatFeature, "TreeEnsemble export requires numeric splits");
+                const auto& input = layout.FloatInputs.at(split.FloatFeature.FloatFeature);
+                feature = input.Index;
+                border = split.FloatFeature.Split;
+                nanGoesRight = input.MissingValueTracksTrue;
+            }
+            const i64 levelWidth = i64(1) << level;
+            const bool childrenAreLeaves = level + 1 >= depth;
+            const i64 firstChild = childrenAreLeaves ? firstLeaf : firstNode + 2 * levelWidth - 1;
+            for (i64 offset : xrange(levelWidth)) {
+                features->Add(feature);
+                borders->add_double_data(border);
+                modes->add_int32_data(3); // BRANCH_GT
+                missing->Add(nanGoesRight);
+                falseLeaves->Add(childrenAreLeaves);
+                trueLeaves->Add(childrenAreLeaves);
+                falseNodes->Add(firstChild + 2 * offset);
+                trueNodes->Add(firstChild + 2 * offset + (depth != 0));
+            }
+        }
+
+        const auto firstValue = trees.GetApplyData()->TreeFirstLeafOffsets[treeIdx];
+        for (i64 leaf : xrange(leafCount)) {
+            targets->Add(0);
+            weights->add_double_data(data->GetLeafValues()[firstValue + leaf]);
+        }
+    }
+    modes->add_dims(features->size());
+    borders->add_dims(features->size());
+    weights->add_dims(targets->size());
+}
+
+static onnx::NodeProto* AddGraphNode(
+    onnx::GraphProto* graph,
+    const char* op,
+    std::initializer_list<const char*> inputs,
+    const char* output) {
+
+    auto* node = graph->add_node();
+    node->set_op_type(op);
+    for (const char* input : inputs) {
+        node->add_input(input);
+    }
+    node->add_output(output);
+    return node;
+}
+
+static void AddDoubleScalar(onnx::GraphProto* graph, const char* name, double value) {
+    auto* scalar = graph->add_initializer();
+    scalar->set_name(name);
+    scalar->set_data_type(onnx::TensorProto_DataType_DOUBLE);
+    scalar->add_double_data(value);
+}
+
+static void AddBinaryOutputs(const TFullModel& model, const char* margin, onnx::GraphProto* graph) {
+    const auto labels = model.GetModelClassLabels();
+    CB_ENSURE(labels.size() == 2, "TreeEnsemble binary classification requires two labels");
+    TVector<i64> intLabels;
+    TVector<TString> stringLabels;
+    if (labels.front().GetType() == NJson::JSON_BOOLEAN) {
+        for (const auto& label : labels) {
+            intLabels.push_back(label.GetBooleanSafe());
+        }
+    } else {
+        GetClassLabelsImpl(labels, &intLabels, &stringLabels);
+    }
+    const auto labelType = stringLabels.empty() ? onnx::TensorProto_DataType_INT64 : onnx::TensorProto_DataType_STRING;
+    auto* classLabels = graph->add_initializer();
+    classLabels->set_name("class_labels");
+    classLabels->set_data_type(labelType);
+    classLabels->add_dims(2);
+    for (auto value : intLabels) {
+        classLabels->add_int64_data(value);
+    }
+    for (const auto& value : stringLabels) {
+        classLabels->add_string_data(value);
+    }
+
+    AddDoubleScalar(graph, "logit_threshold", model.GetBinClassLogitThreshold());
+    AddGraphNode(graph, "Greater", {margin, "logit_threshold"}, "positive");
+    AddAttribute("to", i64(onnx::TensorProto_DataType_INT64),
+        AddGraphNode(graph, "Cast", {"positive"}, "class_column"));
+    AddAttribute("axes", TVector<i64>{1}, AddGraphNode(graph, "Squeeze", {"class_column"}, "class_index"));
+    AddGraphNode(graph, "Gather", {"class_labels", "class_index"}, "label");
+    InitValueInfo("label", labelType, Nothing(), graph->add_output());
+
+    AddGraphNode(graph, "Sigmoid", {margin}, "prob_one");
+    AddDoubleScalar(graph, "one", 1.0);
+    AddGraphNode(graph, "Sub", {"one", "prob_one"}, "prob_zero");
+    AddAttribute("axis", i64(1), AddGraphNode(graph, "Concat", {"prob_zero", "prob_one"}, "probabilities_double"));
+    AddAttribute("to", i64(onnx::TensorProto_DataType_FLOAT),
+        AddGraphNode(graph, "Cast", {"probabilities_double"}, "probability_tensor"));
+    auto* zip = AddGraphNode(graph, "ZipMap", {"probability_tensor"}, "probabilities");
+    zip->set_domain(onnx::AI_ONNX_ML_DOMAIN);
+    AddClassLabelsAttribute(intLabels, stringLabels, zip);
+    InitProbabilitiesOutput("probabilities", labelType, graph->add_output());
+}
+
+static void ConvertNumericTreeEnsemble(const TFullModel& model, onnx::GraphProto* graph) {
+    const auto& trees = *model.ModelTrees;
+    const TString loss = model.GetLossFunctionName();
+    const bool classifier = !loss.empty() && IsClassificationObjective(loss);
+    CB_ENSURE(model.IsOblivious() && !model.HasCategoricalFeatures() && trees.GetDimensionsCount() == 1 &&
+        (loss.empty() || classifier || IsRegressionObjective(loss)),
+        "TreeEnsemble export supports symmetric numeric models for scalar regression or binary classification");
+
+    const auto layout = InitInputs(trees, nullptr, graph);
+    // CatBoost accumulates its leaf values and applies the classification threshold in double precision.
+    AddAttribute("to", i64(onnx::TensorProto_DataType_DOUBLE),
+        AddGraphNode(graph, "Cast", {"features"}, "features_double"));
+    auto* ensemble = AddGraphNode(graph, "TreeEnsemble", {"features_double"}, "tree_sum");
+    ensemble->set_domain(onnx::AI_ONNX_ML_DOMAIN);
+    WriteNumericTreeEnsemble(trees, layout, ensemble);
+
+    const auto& scaleAndBias = model.GetScaleAndBias();
+    const char* margin = "tree_sum";
+    if (scaleAndBias.Scale != 1.0) {
+        AddDoubleScalar(graph, "scale", scaleAndBias.Scale);
+        AddGraphNode(graph, "Mul", {margin, "scale"}, "scaled_sum");
+        margin = "scaled_sum";
+    }
+    if (!scaleAndBias.IsZeroBias()) {
+        AddDoubleScalar(graph, "bias", scaleAndBias.GetOneDimensionalBias());
+        AddGraphNode(graph, "Add", {margin, "bias"}, "margin");
+        margin = "margin";
+    }
+
+    if (classifier) {
+        AddBinaryOutputs(model, margin, graph);
+    } else {
+        AddAttribute("to", i64(onnx::TensorProto_DataType_FLOAT),
+            AddGraphNode(graph, "Cast", {margin}, "predictions"));
+        InitValueInfo("predictions", onnx::TensorProto_DataType_FLOAT, 1, graph->add_output());
+    }
+}
+
 void NCB::NOnnx::ConvertTreeToOnnxGraph(
     const TFullModel& model,
     const TMaybe<TString>& onnxGraphName,
     onnx::GraphProto* onnxGraph,
-    const THashMap<ui32, TString>* catFeaturesHashToString) {
+    const THashMap<ui32, TString>* catFeaturesHashToString,
+    bool useTreeEnsemble) {
 
+    onnxGraph->set_name(onnxGraphName.GetOrElse("CatBoostModel"));
+    if (useTreeEnsemble) {
+        ConvertNumericTreeEnsemble(model, onnxGraph);
+        return;
+    }
     const bool isClassifierModel = IsClassifierModel(model);
 
     const TModelTrees& trees = *model.ModelTrees;
-
-    onnxGraph->set_name(onnxGraphName.GetOrElse("CatBoostModel"));
 
     const TOnnxFeaturesLayout layout = InitInputs(trees, catFeaturesHashToString, onnxGraph);
 
