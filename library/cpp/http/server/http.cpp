@@ -5,6 +5,7 @@
 
 #include <util/generic/buffer.h>
 #include <util/generic/intrlist.h>
+#include <util/generic/vector.h>
 #include <util/generic/yexception.h>
 #include <util/network/address.h>
 #include <util/network/socket.h>
@@ -886,6 +887,7 @@ bool TryToBindAddresses(const THttpServerOptions& options, const std::function<v
         return false;
     }
 
+    TVector<TSocket> sockets;
     for (const auto& na : addrs) {
         for (TNetworkAddress::TIterator ai = na.Begin(); ai != na.End(); ++ai) {
             NAddr::TAddrInfo addr(&*ai);
@@ -915,9 +917,15 @@ bool TryToBindAddresses(const THttpServerOptions& options, const std::function<v
                 return false;
             }
 
-            if (callbackOnBoundAddress != nullptr) {
-                (*callbackOnBoundAddress)(socket);
-            }
+            sockets.push_back(std::move(socket));
+        }
+    }
+
+    // Publish listeners only after every address has been bound successfully.
+    // A failed attempt must release all sockets so Start() can be retried.
+    if (callbackOnBoundAddress != nullptr) {
+        for (const auto& socket : sockets) {
+            (*callbackOnBoundAddress)(socket);
         }
     }
 
