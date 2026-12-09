@@ -22,7 +22,7 @@ target_include_directories(catboost-libs-train_lib-ut PRIVATE
 target_link_libraries(catboost-libs-train_lib-ut PUBLIC
   contrib-libs-cxxsupp
   yutil
-  build-cow-on
+  build-cow-off
   library-cpp-cpuid_check
   cpp-testing-unittest_main
   catboost-libs-train_lib
