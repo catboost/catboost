@@ -85,12 +85,24 @@ _NumpyAwareEncoder = _catboost._NumpyAwareEncoder
 FeaturesData = _catboost.FeaturesData
 _have_equal_features = _catboost._have_equal_features
 SPARSE_MATRIX_TYPES = _catboost.SPARSE_MATRIX_TYPES
+SPARSE_ARRAY_TYPES = (
+    scipy.sparse.csr_array,
+    scipy.sparse.coo_array,
+    scipy.sparse.bsr_array,
+    scipy.sparse.csc_array,
+    scipy.sparse.dok_array,
+    scipy.sparse.lil_array,
+) if hasattr(scipy.sparse, 'sparray') else ()
 MultiTargetCustomMetric = _catboost.MultiTargetCustomMetric
 MultiTargetCustomObjective = _catboost.MultiTargetCustomObjective
 MultiRegressionCustomMetric = _catboost.MultiTargetCustomMetric  # for compatibility
 MultiRegressionCustomObjective = _catboost.MultiTargetCustomObjective  # for compatibility
 fspath = _catboost.fspath
 _eval_metric_util = _catboost._eval_metric_util
+
+
+class CatBoostValueError(CatBoostError, ValueError):
+    """CatBoost error caused by an invalid input value."""
 
 
 logger = logging.getLogger(__name__)
@@ -668,8 +680,9 @@ class Pool(_PoolBase):
 
         Parameters
         ----------
-        data : list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame or FeaturesData or string or os.PathLike
+        data : list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame or scipy.sparse array or matrix or FeaturesData or string or os.PathLike
             Data source of Pool.
+            SciPy sparse arrays and matrices are supported in CSR, COO, BSR, CSC, DOK and LIL formats.
             If list or numpy.ndarrays or pandas.DataFrame or pandas.Series or polars.DataFrame,
               giving 2 dimensional array like data.
             If FeaturesData - see FeaturesData description for details, 'cat_features' and 'feature_names'
@@ -802,6 +815,10 @@ class Pool(_PoolBase):
         """
         with log_fixup(log_cout, log_cerr):
             if data is not None:
+                if isinstance(data, SPARSE_ARRAY_TYPES):
+                    if data.ndim != 2:
+                        raise CatBoostError("Input sparse array must be two-dimensional, got shape {}".format(data.shape))
+                    data = getattr(scipy.sparse, data.format + '_matrix')(data)
                 self._check_data_type(data)
                 self._check_data_empty(data)
                 if pairs is not None and isinstance(data, PATH_TYPES) != isinstance(pairs, PATH_TYPES):
@@ -961,7 +978,7 @@ class Pool(_PoolBase):
         if not isinstance(data, (PATH_TYPES, ARRAY_TYPES, SPARSE_MATRIX_TYPES, FeaturesData)):
             raise CatBoostError(
                 ("Invalid data type={}: must be list, numpy.ndarray, pandas.DataFrame, pandas.Series, polars.DataFrame, catboost.FeaturesData, " +
-                 "scipy.sparse matrix or a path to a file (str or os.PathLike)").format(type(data))
+                 "scipy.sparse array or matrix, or a path to a file (str or os.PathLike)").format(type(data))
             )
 
     def _check_data_empty(self, data):
@@ -2264,11 +2281,9 @@ class _CatBoostBase(object):
             'check_do_not_raise_errors_in_init_or_set_params':
                 'TODO: https://github.com/catboost/catboost/issues/2997',
             'check_estimator_sparse_array':
-                'TODO: support scipy.sparse sparse arrays. https://github.com/catboost/catboost/issues/3000',
+                'CatBoost does not support scipy.sparse.dia_array',
             'check_estimator_sparse_matrix':
                 'CatBoost does not support scipy.sparse.dia_matrix',
-            'check_estimator_sparse_tag':
-                'support scipy.sparse sparse arrays. https://github.com/catboost/catboost/issues/3000',
             'check_estimators_empty_data_messages':
                 'TODO: raise ValueError instead of generic CatBoostError.'
                 ' https://github.com/catboost/catboost/issues/2996',
@@ -2278,9 +2293,6 @@ class _CatBoostBase(object):
             'check_fit1d':
                 'TODO: CatBoost API allows to pass 1d array as features data (as a single feature),'
                 ' maybe this behavior should be tunable in the future',
-            'check_fit2d_1sample':
-                'TODO: raise ValueError mentioning "sample" instead of a current error. '
-                'https://github.com/catboost/catboost/issues/3003',
             'check_fit2d_predict1d':
                 'TODO: CatBoost API allows to pass 1d array for prediction for a single sample,'
                 ' maybe this behavior should be tunable in the future',
@@ -2295,7 +2307,7 @@ class _CatBoostBase(object):
             'check_sample_weight_equivalence_on_dense_data':
                 'TODO: https://github.com/catboost/catboost/issues/3005',
             'check_sample_weight_equivalence_on_sparse_data':
-                'support scipy.sparse sparse arrays. https://github.com/catboost/catboost/issues/3000',
+                'TODO: https://github.com/catboost/catboost/issues/3005',
             'check_sample_weights_shape':
                 'TODO: raise ValueError instead of generic CatBoostError.'
                 ' https://github.com/catboost/catboost/issues/2996',
@@ -2557,12 +2569,12 @@ def _params_type_cast(params):
 
 
 def _is_data_single_object(data):
-    if isinstance(data, (Pool, FeaturesData, pd.DataFrame) + SPARSE_MATRIX_TYPES):
+    if isinstance(data, (Pool, FeaturesData, pd.DataFrame, SPARSE_MATRIX_TYPES, SPARSE_ARRAY_TYPES)):
         return False
     if not isinstance(data, ARRAY_TYPES):
         raise CatBoostError(
             "Invalid data type={} : must be list, numpy.ndarray, pandas.Series, pandas.DataFrame, polars.Series, polars.DataFrame"
-            " scipy.sparse matrix, catboost.FeaturesData or catboost.Pool".format(type(data))
+            ", scipy.sparse array or matrix, catboost.FeaturesData or catboost.Pool".format(type(data))
         )
     return len(np.shape(data)) == 1
 
@@ -2792,13 +2804,21 @@ class CatBoost(_CatBoostBase):
             allow_clear_pool = train_params["allow_clear_pool"]
 
             with plot_wrapper(plot, plot_file, 'Training plots', [_get_train_dir(params)]):
-                self._train(
-                    train_pool,
-                    train_params["eval_sets"],
-                    params,
-                    allow_clear_pool,
-                    train_params["init_model"]
-                )
+                try:
+                    self._train(
+                        train_pool,
+                        train_params["eval_sets"],
+                        params,
+                        allow_clear_pool,
+                        train_params["init_model"]
+                    )
+                except CatBoostError as error:
+                    # Explicit or existing quantization borders can make a single sample trainable.
+                    if train_pool.num_row() == 1 and str(error).endswith("All features are either constant or ignored."):
+                        raise CatBoostValueError(
+                            "Cannot fit CatBoost on 1 sample: all features are either constant or ignored."
+                        ) from error
+                    raise
 
             # Have property feature_importance possibly set
             loss = self._object._get_loss_function_name()
@@ -3491,7 +3511,7 @@ class CatBoost(_CatBoostBase):
                 Dataset specification is needed only in case if the model does not contain leaf weight information (trained with CatBoost v < 0.9).
             If type == 'PredictionDiff' data must contain a matrix of feature values of shape (2, n_features).
                 Possible types are catboost.Pool or list of lists or numpy.ndarray or pandas.DataFrame or pandas.Series
-                or polars.DataFrame or catboost.FeaturesData or pandas.SparseDataFrame or scipy.sparse.spmatrix
+                or polars.DataFrame or catboost.FeaturesData or pandas.SparseDataFrame or scipy.sparse array or matrix
             If type == 'FeatureImportance'
                 See 'PredictionValuesChange' for non-ranking metrics and 'LossFunctionChange' for ranking metrics.
             If type == 'Interaction'

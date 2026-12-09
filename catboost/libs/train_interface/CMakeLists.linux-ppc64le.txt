@@ -24,7 +24,7 @@ target_link_libraries(catboost_train_interface PUBLIC
   contrib-libs-linux-headers
   contrib-libs-cxxsupp
   yutil
-  build-cow-on
+  build-cow-off
   contrib-libs-tcmalloc
   private-libs-algo
   catboost-libs-column_description

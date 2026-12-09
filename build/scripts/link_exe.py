@@ -1,4 +1,3 @@
-import itertools
 import os
 import os.path
 import sys
@@ -6,15 +5,14 @@ import json
 import subprocess
 import optparse
 import shlex
-import textwrap
 
 # Explicitly enable local imports
 # Don't forget to add imported scripts to inputs of the calling command!
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
-import process_command_files as pcf
-import thinlto_cache
+import process_command_files as pcf  # noqa: E402
+import thinlto_cache  # noqa: E402
 
-from process_whole_archive_option import ProcessWholeArchiveOption
+from process_whole_archive_option import ProcessWholeArchiveOption  # noqa: E402
 
 
 def remove_excessive_flags(cmd):

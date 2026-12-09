@@ -31,6 +31,11 @@ namespace NHnsw {
         graph.CreateLevelReader(level);
     } && CGraphLevelReader<TGraphLevelReader<TGraph>>;
 
+    template <class TGraph>
+    concept CGraphRowPrefetcher = requires(const TGraph& graph, ui32 level, ui32 id) {
+        graph.PrefetchRow(level, id);
+    };
+
     template <class TCodec>
     using TCodecGraph = std::remove_cvref_t<decltype(
         std::declval<const TCodec&>().Load(std::declval<TBlob>())

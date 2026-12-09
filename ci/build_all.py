@@ -41,6 +41,7 @@ PYTHON_VERSIONS = [
     (3,12),
     (3,13),
     (3,14),
+    (3,15),
 ]
 
 MSVS_VERSION = '2022'
@@ -585,13 +586,13 @@ def build_python_packages(
         else:
             python_sub_name = f'python{py_ver[0]}.{py_ver[1]}'
             if sys.platform == 'darwin':
-                lib_sub_path = os.path.join('lib', python_sub_name, f'config-{py_ver[0]}.{py_ver[1]}-darwin')
+                lib_ext = 'dylib'
             elif sys.platform == 'linux':
-                lib_sub_path = 'lib'
+                lib_ext = 'a'
 
             sub_paths = build_native.PythonDevPaths(
                 os.path.join('include', python_sub_name),
-                os.path.join(lib_sub_path, f'lib{python_sub_name}.a'),
+                os.path.join('lib', f'lib{python_sub_name}.{lib_ext}'),
                 # numpy include path, numpy 2.x uses '_core' and numpy 1.x uses 'core'
                 os.path.join(
                     'lib',

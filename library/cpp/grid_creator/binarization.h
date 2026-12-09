@@ -10,6 +10,7 @@
 
 // TODO(akhropov): move all these to NSplitSelection namespace as well
 
+/// See algorthms' details here: https://catboost.ai/docs/en/concepts/quantization
 enum class EBorderSelectionType {
     Median = 1,
     GreedyLogSum = 2,
