@@ -54,6 +54,7 @@
   - cudla.h
   - cupti.h
   - cupti_pmsampling.h
+  - cupti_profiler_host.h
   - cupti_profiler_target.h
   - cupti_target.h
   - curand.h
