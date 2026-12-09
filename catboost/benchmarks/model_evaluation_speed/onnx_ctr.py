@@ -49,7 +49,8 @@ def main():
 
     model = CatBoost().load_model(args.model)
     cat_indices = model.get_cat_feature_indices()
-    num_indices = [i for i in range(len(model.feature_names_)) if i not in cat_indices]
+    num_indices = model._get_float_feature_indices()
+    flat_width = max(cat_indices + num_indices) + 1
     with np.load(args.data, allow_pickle=False) as inputs:
         cats = inputs['categorical']
         nums = inputs['numerical'] if num_indices else np.empty((len(cats), 0), dtype=np.float32)
@@ -71,6 +72,21 @@ def main():
         sessions['baseline'] = ort.InferenceSession(args.baseline_onnx, options, providers=providers)
     for session in sessions.values():
         assert session.get_providers()[0] == provider, session.get_providers()
+    # The exporter emits categorical inputs in model order and omits unused columns.
+    cat_inputs = [value.name for value in proto.graph.input if value.name != 'num_features']
+    columns = range(len(cat_indices))
+    if len(cat_inputs) != len(cat_indices):
+        used_model = model.copy()
+        used_model.drop_unused_features()
+        used = set(used_model.get_cat_feature_indices())
+        del used_model
+        columns = [i for i, flat_index in enumerate(cat_indices) if flat_index in used]
+        if cat_inputs and not columns:
+            # A constant categorical-only model uses its first input for the batch size.
+            columns = [0]
+    if len(cat_inputs) != len(columns):
+        raise ValueError('ONNX categorical inputs do not match the model')
+    cat_columns = dict(zip(cat_inputs, columns))
     classifier = sessions['current'].get_outputs()[0].name == 'label'
     prediction_type = 'Probability' if classifier else 'RawFormulaVal'
 
@@ -80,7 +96,7 @@ def main():
     for batch in args.batch_sizes:
         rows = np.arange(batch) % len(cats)
         batch_cats, batch_nums = cats[rows], nums[rows].astype(np.float32)
-        data = np.empty((batch, len(model.feature_names_)), dtype=object)
+        data = np.zeros((batch, flat_width), dtype=object)
         data[:, cat_indices] = batch_cats
         data[:, num_indices] = batch_nums
 
@@ -93,11 +109,7 @@ def main():
                 if value.name == 'num_features':
                     result[value.name] = batch_nums
                 else:
-                    if value.name in model.feature_names_:
-                        flat_index = model.feature_names_.index(value.name)
-                    else:
-                        flat_index = int(value.name[len('cat_feature_'):])
-                    column = batch_cats[:, cat_indices.index(flat_index)]
+                    column = batch_cats[:, cat_columns[value.name]]
                     hashed = get_cat_feature_hashes(column) if bulk else np.array(
                         [get_cat_feature_hash(v) for v in column], dtype=np.int64)
                     result[value.name] = hashed.reshape(-1, 1)
