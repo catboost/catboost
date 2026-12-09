@@ -12,17 +12,17 @@
 # Please refer to the build instructions in the repository for more information about manual
 # changes in this file.
 
-add_library(build-cow-on)
+add_library(build-cow-off)
 
 
-target_sources(build-cow-on PRIVATE
-  ${PROJECT_SOURCE_DIR}/build/cow/on/lib.c
+target_sources(build-cow-off PRIVATE
+  ${PROJECT_SOURCE_DIR}/build/cow/off/lib.c
 )
 
 
 set_property(
   SOURCE
-  ${PROJECT_SOURCE_DIR}/build/cow/on/lib.c
+  ${PROJECT_SOURCE_DIR}/build/cow/off/lib.c
   APPEND
   PROPERTY
   COMPILE_OPTIONS
