@@ -19,7 +19,7 @@ jobs:
           curl -LsSf https://astral.sh/uv/install.sh | sh
           export PATH="$HOME/.local/bin:$PATH"
 
-          for PY_VER in 3.9 3.10 3.11 3.12 3.13 3.14
+          for PY_VER in 3.9 3.10 3.11 3.12 3.13 3.14 3.15
           do
               uv python install $PY_VER
               uv pip install --system --break-system-packages --python "$(uv python find "$PY_VER")" -U pip numpy
@@ -45,7 +45,7 @@ jobs:
           curl -LsSf https://astral.sh/uv/install.sh | sh
           export PATH="$HOME/.local/bin:$PATH"
 
-          for PY_VER in 3.9 3.10 3.11 3.12 3.13 3.14
+          for PY_VER in 3.9 3.10 3.11 3.12 3.13 3.14 3.15
           do
               uv python install $PY_VER
               uv pip install --system --break-system-packages --python "$(uv python find "$PY_VER")" -U pip numpy

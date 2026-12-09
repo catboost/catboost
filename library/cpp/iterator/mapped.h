@@ -59,10 +59,10 @@ namespace NIteratorPrivate {
     };
 } // namespace NIteratorPrivate
 
-namespace std::ranges {
-    template <class TIterator>
-    inline constexpr bool enable_borrowed_range<NIteratorPrivate::TSubrange<TIterator>> = true;
-} // namespace std::ranges
+
+template <class TIterator>
+inline constexpr bool std::ranges::enable_borrowed_range<NIteratorPrivate::TSubrange<TIterator>> = true;
+
 
 template <class TIterator, class TMapper>
 class TMappedIterator {
