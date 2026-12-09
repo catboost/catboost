@@ -610,11 +610,13 @@ inline _LIBCPP_INLINE_VISIBILITY span<byte, dynamic_extent> span<_Tp, dynamic_ex
 { return {reinterpret_cast<byte *>(data()), size_bytes()}; }
 
 #if !defined(_LIBCPP_HAS_NO_CONCEPTS)
+namespace ranges {
 template <class _Tp, size_t _Extent>
-inline constexpr bool ranges::enable_borrowed_range<span<_Tp, _Extent> > = true;
+inline constexpr bool enable_borrowed_range<span<_Tp, _Extent> > = true;
 
 template <class _ElementType, size_t _Extent>
-inline constexpr bool ranges::enable_view<span<_ElementType, _Extent>> = true;
+inline constexpr bool enable_view<span<_ElementType, _Extent>> = true;
+}
 #endif // !defined(_LIBCPP_HAS_NO_CONCEPTS)
 
 //  as_bytes & as_writable_bytes
