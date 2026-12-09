@@ -13264,6 +13264,7 @@ def test_onnx_ctr_single_category_with_index_gaps():
     np.array([0, 2**64 - 1], dtype=np.uint64),
     np.array([b'abc', b'\x00', b''], dtype=object),
     np.array(['a', 'b', 'c', 'd'])[::2],
+    np.array([['a', 'b'], ['c', 'd']]).view(np.matrix),
     np.empty((0, 3), dtype=object),
     np.array('single'),
     np.arange(9000).astype(str).reshape(3000, 3)[:, ::2],

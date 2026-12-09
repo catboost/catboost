@@ -2213,7 +2213,7 @@ def _get_cat_feature_hash(value):
 
 def _get_cat_feature_hashes(values):
     cdef object objects = values if isinstance(values, np.ndarray) else np.asarray(values, dtype=object)
-    cdef object flat = objects.ravel()
+    cdef object flat = np.ravel(objects)
     cdef np.ndarray[np.int64_t, ndim=1] result = np.empty(flat.size, dtype=np.int64)
     cdef TString text
     cdef Py_ssize_t i, start
