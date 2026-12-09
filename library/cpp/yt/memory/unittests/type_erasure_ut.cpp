@@ -2,6 +2,9 @@
 
 #include <library/cpp/yt/memory/type_erasure.h>
 
+#include <array>
+#include <memory>
+
 namespace NYT {
 namespace {
 
@@ -236,6 +239,15 @@ TEST(TAnyRefTest, StaticVTableForAnyRef)
 
 ////////////////////////////////////////////////////////////////////////////////
 
+struct TLargeOwningValue
+{
+    std::shared_ptr<int> Lifetime;
+    std::array<i64, 4> Padding{};
+    int Value = 42;
+};
+
+////////////////////////////////////////////////////////////////////////////////
+
 TEST(TAnyObjectTest, JustWorks)
 {
     TCustomized concrete{.Value = 42};
@@ -353,6 +365,61 @@ TEST(TAnyObjectTest, StaticVTableForAnyRef)
 TEST(TAnyObjectTest, AnyMoveOnly)
 {
     TAnyUnique<> any{std::in_place_type<TNoCopy>};
+}
+
+TEST(TAnyObjectTest, LargeMoveConstructionKeepsValueAlive)
+{
+    std::weak_ptr<int> lifetime;
+    {
+        TAnyObject<> source(TLargeOwningValue{.Lifetime = std::make_shared<int>(42)});
+        lifetime = source.AnyCast<TLargeOwningValue>().Lifetime;
+
+        auto target = std::move(source);
+
+        EXPECT_FALSE(source.IsValid());
+        ASSERT_FALSE(lifetime.expired());
+        EXPECT_EQ(target.AnyCast<TLargeOwningValue>().Value, 42);
+    }
+    EXPECT_TRUE(lifetime.expired());
+}
+
+TEST(TAnyObjectTest, LargeMoveAssignmentReleasesOldValue)
+{
+    std::weak_ptr<int> lifetime;
+    std::weak_ptr<int> oldLifetime;
+    {
+        TAnyObject<> source(TLargeOwningValue{.Lifetime = std::make_shared<int>(42)});
+        TAnyObject<> target(TLargeOwningValue{.Lifetime = std::make_shared<int>(17), .Value = 17});
+        lifetime = source.AnyCast<TLargeOwningValue>().Lifetime;
+        oldLifetime = target.AnyCast<TLargeOwningValue>().Lifetime;
+
+        target = std::move(source);
+
+        EXPECT_FALSE(source.IsValid());
+        EXPECT_TRUE(oldLifetime.expired());
+        ASSERT_FALSE(lifetime.expired());
+        EXPECT_EQ(target.AnyCast<TLargeOwningValue>().Value, 42);
+    }
+    EXPECT_TRUE(lifetime.expired());
+}
+
+TEST(TAnyObjectTest, LargeCopyKeepsIndependentValue)
+{
+    std::weak_ptr<int> lifetime;
+    {
+        TAnyObject<> source(TLargeOwningValue{.Lifetime = std::make_shared<int>(42)});
+        lifetime = source.AnyCast<TLargeOwningValue>().Lifetime;
+
+        auto copy = source;
+        copy.AnyCast<TLargeOwningValue>().Value = 17;
+        EXPECT_EQ(source.AnyCast<TLargeOwningValue>().Value, 42);
+        EXPECT_EQ(copy.AnyCast<TLargeOwningValue>().Value, 17);
+
+        source = TAnyObject<>();
+        ASSERT_FALSE(lifetime.expired());
+        EXPECT_EQ(copy.AnyCast<TLargeOwningValue>().Value, 17);
+    }
+    EXPECT_TRUE(lifetime.expired());
 }
 
 ////////////////////////////////////////////////////////////////////////////////

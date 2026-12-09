@@ -6,6 +6,7 @@
 #include <util/system/unaligned_mem.h>
 
 #include <climits>
+#include <utility>
 
 namespace NHnsw {
     namespace {
@@ -52,7 +53,7 @@ namespace NHnsw {
             );
             Y_ENSURE(header.Reserved == 0, "packed hnsw reserved header word is not zero");
 
-            const auto geometry = ComputeLevels(
+            auto geometry = ComputeLevels(
                 format,
                 header.NumItems,
                 header.MaxNeighbors,
@@ -73,7 +74,7 @@ namespace NHnsw {
             layout->Format = format;
             layout->BitsPerId = header.BitsPerId;
             layout->Payload = reinterpret_cast<const ui8*>(blob.Begin()) + sizeof(TPackedIndexHeader);
-            layout->Levels = ToLevelLayouts(geometry);
+            layout->Levels = std::move(geometry);
         }
 
         void ReadUi32Layout(const TBlob& blob, THnswIndexLayout* layout) {
@@ -81,7 +82,7 @@ namespace NHnsw {
             const TUi32IndexHeader header = ReadUnaligned<TUi32IndexHeader>(blob.Begin());
             Y_ENSURE(header.LevelSizeDecay > 1, "levelSizeDecay should be greater than 1");
 
-            const auto geometry = ComputeLevels(
+            auto geometry = ComputeLevels(
                 ENeighborIdFormat::Ui32,
                 header.NumItems,
                 header.MaxNeighbors,
@@ -93,7 +94,7 @@ namespace NHnsw {
             );
 
             layout->Payload = reinterpret_cast<const ui8*>(blob.Begin()) + sizeof(TUi32IndexHeader);
-            layout->Levels = ToLevelLayouts(geometry);
+            layout->Levels = std::move(geometry);
         }
     }
 
