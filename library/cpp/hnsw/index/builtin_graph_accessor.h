@@ -97,6 +97,12 @@ namespace NHnsw {
             }
         }
 
+        void PrefetchRow(ui32 level, ui32 id) const {
+            if (level < Layout_.Levels.size() && id < Layout_.Levels[level].NumItems) {
+                GetLevelRows(level).PrefetchRow(id);
+            }
+        }
+
         const ui32* GetNeighbors(ui32 level, ui32 id) const {
             Y_ENSURE(
                 Layout_.Format == ENeighborIdFormat::Ui32,

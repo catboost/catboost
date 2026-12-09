@@ -163,6 +163,10 @@ def main():
             compiler_args.append(arg)
             compiler_args.append(cflags_queue.popleft())
             continue
+        if arg.startswith('-isystem'):
+            path = arg[len('-isystem') :] or cflags_queue.popleft()
+            cpp_args.extend(['-isystem', path])
+            continue
         if arg[:2].upper() in ('-I', '/I', '-B'):
             value = arg[2:]
             if not value:
