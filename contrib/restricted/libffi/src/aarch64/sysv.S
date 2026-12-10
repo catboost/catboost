@@ -582,6 +582,9 @@ CNAME(ffi_closure_SYSV_alt):
  * - load the data address in a register
  * - restore the stack pointer to what it was when the trampoline was invoked.
  */
+#ifdef __ELF__
+	.pushsection .text.libffi_trampoline_code_table,"ax",%progbits
+#endif
 	.align	AARCH64_TRAMP_MAP_SHIFT
 CNAME(trampoline_code_table):
 	.rept	AARCH64_TRAMP_MAP_SIZE / AARCH64_TRAMP_SIZE
@@ -602,6 +605,9 @@ CNAME(trampoline_code_table):
 	.size	CNAME(trampoline_code_table), . - CNAME(trampoline_code_table)
 #endif
 	.align	AARCH64_TRAMP_MAP_SHIFT
+#ifdef __ELF__
+	.popsection
+#endif
 #endif /* FFI_EXEC_STATIC_TRAMP */
 
 #if FFI_EXEC_TRAMPOLINE_TABLE
