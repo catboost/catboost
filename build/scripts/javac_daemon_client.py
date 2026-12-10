@@ -259,11 +259,12 @@ def _split_javac_launcher(args: list):
     return launcher, compile_args
 
 
-def compile_raw(javac_bin: str, args: list) -> tuple:
+def compile_raw(javac_bin: str, args: list, *, fallback_jvm_args=()) -> tuple:
     """
     Like compile() but returns (exit_code, stderr_bytes) without writing
     to stderr, so the caller can post-process the output.
-    Falls back to subprocess on any daemon failure.
+    Falls back to subprocess on any daemon failure. Startup tuning in
+    fallback_jvm_args must not affect daemon routing or reuse.
     """
     try:
         launcher_flags, compile_args = _split_javac_launcher(args)
@@ -275,10 +276,9 @@ def compile_raw(javac_bin: str, args: list) -> tuple:
         return _via_daemon(javac_bin, compile_args, semantic_jvm)
     except (_ResourceFlagFallback, _DeniedProcessorFallback) as e:
         sys.stderr.write(f"[javac-daemon] subprocess fallback: {e}\n")
-        return _via_subprocess(javac_bin, args)
     except Exception as e:
         sys.stderr.write(f"[javac-daemon] falling back to subprocess: {e}\n")
-        return _via_subprocess(javac_bin, args)
+    return _via_subprocess(javac_bin, [*fallback_jvm_args, *args])
 
 
 def compile_and_jar(
