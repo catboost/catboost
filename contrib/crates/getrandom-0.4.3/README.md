@@ -399,7 +399,7 @@ dual licensed as above, without any additional terms or conditions.
 [custom backend]: #custom-backend
 [unsupported backend]: #unsupported-backend
 [`wasm-bindgen`]: https://github.com/rustwasm/wasm-bindgen
-[`module`]: https://rustwasm.github.io/wasm-bindgen/reference/attributes/on-js-imports/module.html
+[`module`]: https://wasm-bindgen.github.io/wasm-bindgen/reference/attributes/on-js-imports/module.html
 [`sys_read_entropy`]: https://github.com/hermit-os/kernel/blob/315f58ff5efc81d9bf0618af85a59963ff55f8b1/src/syscalls/entropy.rs#L47-L55
 [platform-support]: https://doc.rust-lang.org/stable/rustc/platform-support.html
 [WASI]: https://github.com/WebAssembly/WASI
