@@ -1728,6 +1728,108 @@ def test_export_to_python_with_cat_features_from_pandas(task_type):
     return local_canonical_file(output_python_model_path)
 
 
+@pytest.mark.parametrize('problem', ['regression', 'int_labels', 'string_labels'])
+@pytest.mark.parametrize('nan_mode', ['Min', 'Max'])
+def test_onnx_tree_ensemble(tmp_path, problem, nan_mode):
+    onnx = pytest.importorskip('onnx', minversion='1.16')
+    ort = pytest.importorskip('onnxruntime', minversion='1.21')
+    from catboost.utils import convert_to_onnx_object
+
+    x = np.array([[0, 1, np.nan], [1, 1, 4], [2, 1, 3], [3, 1, 1],
+                  [4, 1, 0], [5, 1, 2], [6, 1, 5], [7, 1, 3]], dtype=np.float32)
+    params = dict(iterations=8, depth=3, nan_mode=nan_mode, verbose=False, thread_count=1)
+    if problem == 'regression':
+        model = CatBoostRegressor(**params).fit(x, [2, 7, 6, 0, 1, 4, 9, 5])
+    else:
+        labels = np.array([-8, 17] if problem == 'int_labels' else ['left', 'right'])
+        model = CatBoostClassifier(**params).fit(x, labels[[0, 1, 1, 0, 0, 1, 1, 0]])
+
+    # Exercise both sides of a learned split and equality at its exact float32 border.
+    feature, borders = next((f, b) for f, b in model.get_borders().items() if b)
+    probes = np.repeat(x[[1]], 3, axis=0)
+    border = np.float32(borders[len(borders) // 2])
+    probes[:, feature] = [np.nextafter(border, np.float32(-np.inf)), border, np.nextafter(border, np.float32(np.inf))]
+    inputs = np.concatenate([x, probes])
+
+    def run(proto, rows):
+        onnx.checker.check_model(proto, full_check=True)
+        session = ort.InferenceSession(proto.SerializeToString(), providers=['CPUExecutionProvider'])
+        return session.run(None, {'features': rows})
+
+    legacy = convert_to_onnx_object(model)
+    onnx.checker.check_model(legacy)
+    explicit_legacy = convert_to_onnx_object(model, export_parameters={'onnx_use_tree_ensemble': False})
+    assert legacy == explicit_legacy
+    assert legacy.graph.node[0].op_type == ('TreeEnsembleRegressor' if problem == 'regression' else 'TreeEnsembleClassifier')
+    # Legacy scalar regression declares a rank-one output but produces a column at runtime.
+    if problem == 'regression':
+        legacy_session = ort.InferenceSession(legacy.SerializeToString(), providers=['CPUExecutionProvider'])
+        np.testing.assert_allclose(legacy_session.run(None, {'features': inputs})[0][:, 0],
+                                   model.predict(inputs), atol=1e-5)
+    else:
+        _, proba = run(legacy, inputs)
+        np.testing.assert_allclose([[row[c] for c in model.classes_] for row in proba],
+                                   model.predict_proba(inputs), atol=1e-6)
+
+    model.set_scale_and_bias(1.75, -0.125)
+    if problem != 'regression':
+        model.set_probability_threshold(0.6)
+    path = tmp_path / 'model.onnx'
+    model.save_model(str(path), format='onnx', export_parameters={'onnx_use_tree_ensemble': True})
+    proto = onnx.load(str(path))
+    assert {op.domain: op.version for op in proto.opset_import}['ai.onnx.ml'] == 5
+    assert [node.op_type for node in proto.graph.node if node.domain == 'ai.onnx.ml'] == (
+        ['TreeEnsemble'] if problem == 'regression' else ['TreeEnsemble', 'ZipMap']
+    )
+    for rows in (inputs[:1], inputs):
+        outputs = run(proto, rows)
+        if problem == 'regression':
+            assert [out.name for out in proto.graph.output] == ['predictions']
+            assert outputs[0].shape == (len(rows), 1)
+            np.testing.assert_allclose(outputs[0][:, 0], model.predict(rows), atol=1e-5)
+        else:
+            assert [out.name for out in proto.graph.output] == ['label', 'probabilities']
+            predicted, proba = outputs
+            np.testing.assert_array_equal(predicted, model.predict(rows))
+            np.testing.assert_allclose([[row[c] for c in model.classes_] for row in proba],
+                                       model.predict_proba(rows), atol=1e-6)
+
+
+def test_onnx_tree_ensemble_constant_binary_score():
+    onnx = pytest.importorskip('onnx', minversion='1.16')
+    ort = pytest.importorskip('onnxruntime', minversion='1.21')
+    from catboost.utils import convert_to_onnx_object
+
+    x = np.arange(4, dtype=np.float32).reshape(-1, 1)
+    model = CatBoostClassifier(iterations=2, depth=0, verbose=False, thread_count=1)
+    model.fit(x, [False, True, False, True])
+    assert np.all(model.get_tree_leaf_counts() == 1)
+    np.testing.assert_array_equal(model.predict(x, prediction_type='RawFormulaVal'), np.zeros(len(x)))
+
+    for threshold in (0.0, 0.5, 1.0):
+        model.set_probability_threshold(threshold)
+        proto = convert_to_onnx_object(model, export_parameters={'onnx_use_tree_ensemble': True})
+        onnx.checker.check_model(proto, full_check=True)
+        session = ort.InferenceSession(proto.SerializeToString(), providers=['CPUExecutionProvider'])
+        predicted, probabilities = session.run(None, {'features': x})
+        np.testing.assert_array_equal(predicted, model.predict(x))
+        np.testing.assert_allclose([[row[0], row[1]] for row in probabilities], model.predict_proba(x))
+
+
+@pytest.mark.parametrize('kind', ['multiclass', 'multilabel', 'categorical'])
+def test_onnx_tree_ensemble_unsupported(kind, tmp_path):
+    if kind == 'multiclass':
+        model = CatBoostClassifier(iterations=2, verbose=False).fit([[0], [1], [2]], [0, 1, 2])
+    elif kind == 'multilabel':
+        model = CatBoostClassifier(iterations=2, loss_function='MultiLogloss', verbose=False).fit(
+            [[0], [1], [2], [3]], [[0, 1], [1, 0], [1, 1], [0, 0]])
+    else:
+        model = CatBoostClassifier(iterations=3, one_hot_max_size=3, verbose=False).fit(
+            [['a'], ['b'], ['a'], ['b']], [0, 1, 0, 1], cat_features=[0])
+    with pytest.raises(CatBoostError, match='TreeEnsemble export supports'):
+        model.save_model(str(tmp_path / 'model.onnx'), format='onnx', export_parameters={'onnx_use_tree_ensemble': True})
+
+
 ONNX_TEST_PARAMETERS = [
     ('binclass', False),
     ('binclass', True),
