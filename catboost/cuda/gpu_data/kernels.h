@@ -9,6 +9,7 @@
 #include <catboost/private/libs/data_util/path_with_scheme.h>
 #include <catboost/private/libs/options/binarization_options.h>
 #include <catboost/private/libs/quantized_pool/loader.h>
+#include <catboost/private/libs/quantized_pool/quantized.h>
 
 #include <library/cpp/grid_creator/binarization.h>
 #include <util/ysaveload.h>
@@ -18,6 +19,15 @@ inline ui8 ClipWideHistValue(ui16 wideValue, ui16 baseValue) {
 }
 
 namespace NKernelHost {
+    struct TLazyCompressedIndexFeature {
+        ui32 DatasetFeatureId = 0;
+        ui32 FeatureId = 0;
+        TCFeature Feature;
+        TMaybe<ui16> BaseValue = Nothing();
+
+        Y_SAVELOAD_DEFINE(DatasetFeatureId, FeatureId, Feature, BaseValue);
+    };
+
     class TFindBordersKernel: public TStatelessKernel {
     private:
         TCudaBufferPtr<const float> Feature;
@@ -124,16 +134,13 @@ namespace NKernelHost {
         }
     };
 
-    class TWriteLazyCompressedIndexKernel: public TKernelBase<NKernel::TLazyWirteCompressedIndexKernelContext, false> {
+    class TWriteLazyCompressedIndexBatchKernel: public TKernelBase<NKernel::TLazyWirteCompressedIndexKernelContext, false> {
     private:
         NCB::TPathWithScheme PathWithScheme;
-        ui32 DatasetFeatureId;
-        ui32 FeatureId;
-        TCFeature Feature;
+        TVector<TLazyCompressedIndexFeature> Features;
         TCudaBufferPtr<ui32> Dst;
         TSlice DeviceSlice;
         ui64 SingleObjectSize = 1;
-        TMaybe<ui16> BaseValue = Nothing();
 
         NCB::TDatasetSubset GetLoadSubset() const {
             return NCB::TDatasetSubset::MakeRange(DeviceSlice.Left, DeviceSlice.Right);
@@ -144,8 +151,61 @@ namespace NKernelHost {
             return TStringBuilder() << "Device(" << deviceId.DeviceId << ")@Host(" << deviceId.HostId << ")";
         }
 
+        void WriteColumn(
+            const TLazyCompressedIndexFeature& feature,
+            TConstArrayRef<ui8> rawBytes,
+            ui64 documentCount,
+            ui64 destinationOffset,
+            TDeviceBuffer<ui8, EPtrType::CudaDevice>* deviceBins,
+            const TCudaStream& stream
+        ) const {
+            CB_ENSURE_INTERNAL(rawBytes.size() > 0, GetDeviceTag() << ": quantized column chunk is empty");
+
+            TVector<ui8> bins;
+            if (rawBytes.size() == documentCount) {
+                bins.assign(rawBytes.begin(), rawBytes.end());
+            } else {
+                CB_ENSURE(
+                    feature.BaseValue.Defined() && rawBytes.size() == documentCount * sizeof(ui16),
+                    GetDeviceTag() << ": wide column size in bytes (" << rawBytes.size() << ") "
+                    << "mismatches document count (" << documentCount << ") for feature #"
+                    << feature.FeatureId);
+                bins.yresize(documentCount);
+                for (auto i : xrange(documentCount)) {
+                    bins[i] = ClipWideHistValue(
+                        ReadUnaligned<ui16>(rawBytes.data() + i * sizeof(ui16)),
+                        *feature.BaseValue);
+                }
+            }
+
+            deviceBins->Write(bins, stream);
+            NKernel::WriteCompressedIndex(
+                feature.Feature,
+                deviceBins->Get(),
+                bins.size(),
+                Dst.Get() + destinationOffset,
+                stream.GetStream());
+        }
+
     public:
         using TKernelContext = NKernel::TLazyWirteCompressedIndexKernelContext;
+
+        TWriteLazyCompressedIndexBatchKernel() = default;
+
+        TWriteLazyCompressedIndexBatchKernel(
+            const NCB::TPathWithScheme& pathWithScheme,
+            TVector<TLazyCompressedIndexFeature> features,
+            const TSlice& deviceSlice,
+            ui64 singleObjectSize,
+            TCudaBufferPtr<ui32> cindex
+        )
+            : PathWithScheme(pathWithScheme)
+            , Features(std::move(features))
+            , Dst(cindex)
+            , DeviceSlice(deviceSlice)
+            , SingleObjectSize(singleObjectSize)
+        {
+        }
 
         THolder<TKernelContext> PrepareContext(IMemoryManager& memoryManager) const {
             CATBOOST_DEBUG_LOG << GetDeviceTag() << ": " << __PRETTY_FUNCTION__ << Endl;
@@ -155,72 +215,118 @@ namespace NKernelHost {
             return context;
         }
 
-        TWriteLazyCompressedIndexKernel() = default;
-
-        TWriteLazyCompressedIndexKernel(const NCB::TPathWithScheme& pathWithScheme,
-                                    ui32 datasetFeatureId,
-                                    const TSlice& deviceSlice,
-                                    ui64 singleObjectSize,
-                                    ui32 featureId,
-                                    TCFeature feature,
-                                    TMaybe<ui16> baseValue,
-                                    TCudaBufferPtr<ui32> cindex)
-            : PathWithScheme(pathWithScheme)
-            , DatasetFeatureId(datasetFeatureId)
-            , FeatureId(featureId)
-            , Feature(feature)
-            , Dst(cindex)
-            , DeviceSlice(deviceSlice)
-            , SingleObjectSize(singleObjectSize)
-            , BaseValue(baseValue)
-        {
-        }
-
         void Run(const TCudaStream& stream, TKernelContext& context) const {
             CATBOOST_DEBUG_LOG << GetDeviceTag() << ": " << __PRETTY_FUNCTION__ << Endl;
-            CB_ENSURE(Feature.Mask != 0);
-            CB_ENSURE(Feature.Offset != (ui64)(-1));
             CB_ENSURE_INTERNAL(Dst.Get(), GetDeviceTag() << ": Dst.Get() returns nullptr");
+            CB_ENSURE_INTERNAL(!Features.empty(), GetDeviceTag() << ": no lazy features to write");
+
             TDeviceBuffer<ui8, EPtrType::CudaDevice> deviceBins(
                 context.TempStorage,
                 TObjectsMeta(DeviceSlice.Size(), SingleObjectSize),
                 /*columnCount*/1,
                 Dst.GetDeviceId());
 
-            auto poolLoader = NCB::TQuantizedPoolLoadersCache::GetLoader(PathWithScheme, GetLoadSubset());
-            CATBOOST_DEBUG_LOG << GetDeviceTag() << ": have loader " << Hex((size_t)poolLoader.Get()) << Endl;
-            const auto rawBytes = poolLoader->LoadQuantizedColumn(DatasetFeatureId, DeviceSlice.Left, DeviceSlice.Size());
-            CB_ENSURE_INTERNAL(rawBytes.size() > 0, GetDeviceTag() << ": LoadQuantizedColumn returns empty vector");
-            if (DeviceSlice.Size() == rawBytes.size()) {
-                deviceBins.Write(rawBytes, stream);
-            } else {
-                CB_ENSURE(
-                    BaseValue.Defined() && rawBytes.size() == DeviceSlice.Size() * sizeof(ui16),
-                    GetDeviceTag() << ": "
-                    "wide column size in bytes (" << rawBytes.size() << ") "
-                    "mismatches size of device slice (" << DeviceSlice.Size() << ")");
-                TVector<ui8> bins;
-                bins.yresize(DeviceSlice.Size());
-                for (auto i : xrange(DeviceSlice.Size())) {
-                    bins[i] = ClipWideHistValue(reinterpret_cast<const ui16*>(rawBytes.data())[i], *BaseValue);
-                }
-                deviceBins.Write(bins, stream);
+            auto poolLoader = NCB::TQuantizedPoolLoadersCache::GetLoader(
+                PathWithScheme,
+                GetLoadSubset());
+            auto* chunkLoader = dynamic_cast<NCB::IQuantizedPoolChunkLoader*>(poolLoader.Get());
+            const auto loadParams = NCB::TLoadQuantizedPoolParameters{
+                /*LockMemory=*/false,
+                /*Precharge=*/false,
+                GetLoadSubset()};
+
+            for (const auto& feature : Features) {
+                CB_ENSURE(feature.Feature.Mask != 0);
+                CB_ENSURE(feature.Feature.Offset != (ui64)(-1));
             }
 
-            NKernel::WriteCompressedIndex(Feature,
-                                          deviceBins.Get(),
-                                          deviceBins.Size(),
-                                          Dst.Get(),
-                                          stream.GetStream());
+            if (chunkLoader && chunkLoader->CanLoadInChunks(loadParams)) {
+                const auto columnIndexToFlatIndex = GetColumnIndexToFlatIndexMap(
+                    chunkLoader->GetPoolMetaInfo());
+                THashMap<ui32, TVector<ui32>> featureIndexToRequests;
+                for (ui32 requestIdx : xrange(Features.size())) {
+                    featureIndexToRequests[Features[requestIdx].DatasetFeatureId].push_back(requestIdx);
+                }
+
+                TVector<ui64> loadedDocumentCounts(Features.size(), 0);
+                chunkLoader->LoadInChunks(
+                    loadParams,
+                    [&](const NCB::TQuantizedPoolChunkRef& chunkRef) {
+                        const auto* flatFeatureIdx = columnIndexToFlatIndex.FindPtr(chunkRef.ColumnIndex);
+                        if (!flatFeatureIdx) {
+                            return;
+                        }
+                        const auto* requestIndices = featureIndexToRequests.FindPtr(*flatFeatureIdx);
+                        if (!requestIndices) {
+                            return;
+                        }
+
+                        const ui64 visibleBegin = Max(chunkRef.DocumentOffset, DeviceSlice.Left);
+                        const ui64 visibleEnd = Min(
+                            chunkRef.DocumentOffset + chunkRef.DocumentCount,
+                            DeviceSlice.Right);
+                        if (visibleBegin >= visibleEnd) {
+                            return;
+                        }
+
+                        const ui32 bitsPerDocument = chunkRef.BitsPerDocument;
+                        CB_ENSURE(
+                            bitsPerDocument == 8 || bitsPerDocument == 16,
+                            GetDeviceTag() << ": unsupported " << bitsPerDocument
+                            << " bits per document for lazy dataset feature #" << *flatFeatureIdx);
+                        const ui64 bytesPerDocument = bitsPerDocument / CHAR_BIT;
+                        CB_ENSURE(
+                            chunkRef.Quants.size() >= chunkRef.DocumentCount * bytesPerDocument,
+                            GetDeviceTag() << ": bad quantized chunk for dataset feature #"
+                            << *flatFeatureIdx);
+
+                        const ui64 offsetInChunk = visibleBegin - chunkRef.DocumentOffset;
+                        const ui64 visibleDocumentCount = visibleEnd - visibleBegin;
+                        const auto rawBytes = MakeArrayRef(
+                            chunkRef.Quants.data() + offsetInChunk * bytesPerDocument,
+                            visibleDocumentCount * bytesPerDocument);
+                        for (ui32 requestIdx : *requestIndices) {
+                            WriteColumn(
+                                Features[requestIdx],
+                                rawBytes,
+                                visibleDocumentCount,
+                                visibleBegin - DeviceSlice.Left,
+                                &deviceBins,
+                                stream);
+                            loadedDocumentCounts[requestIdx] += visibleDocumentCount;
+                        }
+                    });
+
+                for (ui32 requestIdx : xrange(Features.size())) {
+                    CB_ENSURE(
+                        loadedDocumentCounts[requestIdx] == DeviceSlice.Size(),
+                        GetDeviceTag() << ": loaded " << loadedDocumentCounts[requestIdx]
+                        << " documents instead of " << DeviceSlice.Size()
+                        << " for lazy feature #" << Features[requestIdx].FeatureId);
+                }
+            } else {
+                for (const auto& feature : Features) {
+                    const auto rawBytes = poolLoader->LoadQuantizedColumn(
+                        feature.DatasetFeatureId,
+                        DeviceSlice.Left,
+                        DeviceSlice.Size());
+                    WriteColumn(
+                        feature,
+                        rawBytes,
+                        DeviceSlice.Size(),
+                        /*destinationOffset=*/0,
+                        &deviceBins,
+                        stream);
+                }
+            }
         }
 
         inline void Save(IOutputStream* s) const {
-            ::SaveMany(s, FeatureId, Feature, Dst, PathWithScheme, DatasetFeatureId, DeviceSlice, SingleObjectSize, BaseValue);
+            ::SaveMany(s, PathWithScheme, Features, Dst, DeviceSlice, SingleObjectSize);
         }
 
         inline void Load(IInputStream* s) {
-            CATBOOST_DEBUG_LOG << GetDeviceTag() << ": " << __PRETTY_FUNCTION__ << Endl;
-            ::LoadMany(s, FeatureId, Feature, Dst, PathWithScheme, DatasetFeatureId, DeviceSlice, SingleObjectSize, BaseValue);
+            ::LoadMany(s, PathWithScheme, Features, Dst, DeviceSlice, SingleObjectSize);
             NCB::TQuantizedPoolLoadersCache::GetLoader(PathWithScheme, GetLoadSubset());
         }
     };
@@ -452,35 +558,28 @@ inline void WriteCompressedFeature(const NCudaLib::TDistributedObject<TCFeature>
     LaunchKernels<TKernel>(bins.NonEmptyDevices(), stream, bins, feature, cindex);
 };
 
-inline void WriteLazyCompressedFeature(
-    const NCudaLib::TDistributedObject<TCFeature>& feature,
+inline void WriteLazyCompressedFeatures(
+    const NCudaLib::TDistributedObject<TVector<NKernelHost::TLazyCompressedIndexFeature>>& features,
     const NCudaLib::TStripeMapping& docMapping,
     const NCB::TPathWithScheme& pathWithScheme,
-    ui32 datasetFeatureId,
-    ui32 featureId,
-    TMaybe<ui16> baseValue,
     TStripeBuffer<ui32>& cindex,
     ui32 stream = 0
 ) {
-    using TKernel = NKernelHost::TWriteLazyCompressedIndexKernel;
+    using TKernel = NKernelHost::TWriteLazyCompressedIndexBatchKernel;
 
     auto& cudaManager = NCudaLib::GetCudaManager();
     auto deviceSlices = CreateDistributedObject<TSlice>();
     for (auto deviceIdx : xrange(cudaManager.GetDeviceCount())) {
-        const auto deviceSlice = docMapping.DeviceSlice(deviceIdx);
-        deviceSlices.Set(deviceIdx, deviceSlice);
+        deviceSlices.Set(deviceIdx, docMapping.DeviceSlice(deviceIdx));
     }
 
     LaunchKernels<TKernel>(
         docMapping.NonEmptyDevices(),
         stream,
         pathWithScheme,
-        datasetFeatureId,
+        features,
         deviceSlices,
         docMapping.SingleObjectSize(),
-        featureId,
-        feature,
-        baseValue,
         cindex);
 }
 

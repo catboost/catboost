@@ -4,6 +4,7 @@
 #include <catboost/libs/data/ut/lib/for_data_provider.h>
 #include <catboost/libs/data/ut/lib/for_loader.h>
 #include <catboost/private/libs/data_types/groupid.h>
+#include <catboost/private/libs/quantized_pool/loader.h>
 #include <catboost/private/libs/quantized_pool/pool.h>
 #include <catboost/private/libs/quantized_pool/serialization.h>
 #include <catboost/private/libs/quantization_schema/schema.h>
@@ -25,6 +26,90 @@
 
 using namespace NCB;
 using namespace NCB::NDataNewUT;
+
+namespace {
+    ui32 ChunkCacheLoadPoolCallCount = 0;
+    ui32 ChunkCacheCanLoadCallCount = 0;
+
+    class TChunkCacheTestLoader : public IQuantizedPoolLoader, public IQuantizedPoolChunkLoader {
+    public:
+        explicit TChunkCacheTestLoader(const TPathWithScheme& pathWithScheme)
+            : PathWithScheme(pathWithScheme)
+        {
+        }
+
+        void LoadQuantizedPool(TLoadQuantizedPoolParameters) override {
+            ++ChunkCacheLoadPoolCallCount;
+        }
+
+        TQuantizedPool ExtractQuantizedPool() override {
+            return {};
+        }
+
+        TVector<ui8> LoadQuantizedColumn(ui32) override {
+            return {};
+        }
+
+        TVector<ui8> LoadQuantizedColumn(ui32, ui64, ui64) override {
+            return {};
+        }
+
+        TPathWithScheme GetPoolPathWithScheme() const override {
+            return PathWithScheme;
+        }
+
+        bool CanLoadInChunks(const TLoadQuantizedPoolParameters&) const override {
+            ++ChunkCacheCanLoadCallCount;
+            return PathWithScheme.Path == "streaming";
+        }
+
+        TQuantizedPool GetPoolMetaInfo() const override {
+            return {};
+        }
+
+        void LoadInChunks(
+            TLoadQuantizedPoolParameters,
+            const TQuantizedPoolChunkCallback&
+        ) override {
+        }
+
+    private:
+        TPathWithScheme PathWithScheme;
+    };
+
+    TQuantizedPoolLoaderFactory::TRegistrator<TChunkCacheTestLoader> ChunkCacheTestLoaderReg(
+        "quantized-chunk-cache-test");
+}
+
+Y_UNIT_TEST_SUITE(QuantizedPoolLoadersCache) {
+    Y_UNIT_TEST(ChunkStreamingCapabilityControlsPoolPreload) {
+        TQuantizedPoolLoadersCache::DropAllLoaders();
+        ChunkCacheLoadPoolCallCount = 0;
+        ChunkCacheCanLoadCallCount = 0;
+
+        const auto streamingPath = TPathWithScheme("quantized-chunk-cache-test://streaming");
+        const auto subset = TDatasetSubset::MakeRange(0, 10);
+        UNIT_ASSERT(!TQuantizedPoolLoadersCache::HaveLoader(streamingPath, subset));
+        auto streamingLoader = TQuantizedPoolLoadersCache::GetLoader(streamingPath, subset);
+        UNIT_ASSERT(TQuantizedPoolLoadersCache::HaveLoader(streamingPath, subset));
+        UNIT_ASSERT(TQuantizedPoolLoadersCache::GetLoader(streamingPath, subset).Get() == streamingLoader.Get());
+        UNIT_ASSERT_VALUES_EQUAL(ChunkCacheCanLoadCallCount, 1);
+        UNIT_ASSERT_VALUES_EQUAL(ChunkCacheLoadPoolCallCount, 0);
+
+        streamingLoader.Reset();
+        TQuantizedPoolLoadersCache::DropAllLoaders();
+        UNIT_ASSERT(!TQuantizedPoolLoadersCache::HaveLoader(streamingPath, subset));
+
+        auto fallbackLoader = TQuantizedPoolLoadersCache::GetLoader(
+            TPathWithScheme("quantized-chunk-cache-test://fallback"),
+            TDatasetSubset::MakeRange(0, 10));
+        UNIT_ASSERT_VALUES_EQUAL(ChunkCacheCanLoadCallCount, 2);
+        UNIT_ASSERT_VALUES_EQUAL(ChunkCacheLoadPoolCallCount, 1);
+
+        fallbackLoader.Reset();
+        TQuantizedPoolLoadersCache::DropAllLoaders();
+    }
+}
 
 
 Y_UNIT_TEST_SUITE(LoadDataFromQuantized) {

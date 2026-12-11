@@ -17,6 +17,8 @@
 #include <util/generic/fwd.h>
 #include <util/random/shuffle.h>
 
+#include <type_traits>
+
 namespace NCatboostCuda {
     struct TDatasetPermutationOrderAndSubsetIndexing {
         TVector<ui32> IndicesVec;
@@ -164,6 +166,7 @@ namespace NCatboostCuda {
                                                              &CompressedIndex);
             GatherIndex.push_back(gatherIndices);
             SeenFeatures.push_back(TSet<ui32>());
+            LazyFeatureWriteRequests.push_back({});
             return blockId;
         }
 
@@ -323,20 +326,22 @@ namespace NCatboostCuda {
             CheckBinCount(feature, binCount);
 
             CB_ENSURE_INTERNAL(!permute, "Lazy columns should be shuffled by quantizer");
+            CB_ENSURE_INTERNAL(
+                (std::is_same<TLayoutPolicy, TDocParallelLayout>::value),
+                "Lazy dataset loading does not support feature parallel layout");
 
-            TCudaFeaturesLayoutHelper<TLayoutPolicy>::WriteToLazyCompressedIndex(
-                feature,
-                lazyQuantizedColumn,
+            LazyFeatureWriteRequests[dataSetId].push_back({
+                lazyQuantizedColumn->GetPathWithScheme(),
+                lazyQuantizedColumn->GetId(),
                 featureId,
-                baseValue,
-                dataSet.GetSamplesMapping(),
-                &CompressedIndex.FlatStorage
-            );
+                baseValue
+            });
             SeenFeatures[dataSetId].insert(featureId);
         }
 
         void Finish() {
             CB_ENSURE(!BuildIsDone, "Build could be finished only once");
+            WriteScheduledLazyFeatures();
             CATBOOST_DEBUG_LOG << "Compressed index was written in " << (Now() - StartWrite).SecondsFloat() << " seconds" << Endl;
             const ui32 blockCount = SeenFeatures.size();
 
@@ -362,7 +367,60 @@ namespace NCatboostCuda {
         TIndex& CompressedIndex;
         TVector<TSet<ui32>> SeenFeatures;
         TVector<TAtomicSharedPtr<TDatasetPermutationOrderAndSubsetIndexing>> GatherIndex;
+        struct TLazyFeatureWriteRequest {
+            NCB::TPathWithScheme PathWithScheme;
+            ui32 DatasetFeatureId;
+            ui32 FeatureId;
+            TMaybe<ui16> BaseValue;
+        };
+        TVector<TVector<TLazyFeatureWriteRequest>> LazyFeatureWriteRequests;
         NPar::ILocalExecutor* LocalExecutor;
+
+        void WriteScheduledLazyFeatures() {
+            if constexpr (std::is_same<TLayoutPolicy, TDocParallelLayout>::value) {
+                auto& cudaManager = NCudaLib::GetCudaManager();
+                for (ui32 dataSetId : xrange(LazyFeatureWriteRequests.size())) {
+                    THashMap<NCB::TPathWithScheme, TVector<const TLazyFeatureWriteRequest*>> requestsByPath;
+                    for (const auto& request : LazyFeatureWriteRequests[dataSetId]) {
+                        requestsByPath[request.PathWithScheme].push_back(&request);
+                    }
+
+                    auto& dataSet = *CompressedIndex.DataSets[dataSetId];
+                    for (const auto& [pathWithScheme, requests] : requestsByPath) {
+                        auto deviceFeatures = CreateDistributedObject<TVector<NKernelHost::TLazyCompressedIndexFeature>>();
+                        for (ui32 deviceIdx : xrange(cudaManager.GetDeviceCount())) {
+                            TVector<NKernelHost::TLazyCompressedIndexFeature> features;
+                            features.reserve(requests.size());
+                            for (const auto* request : requests) {
+                                const auto& distributedFeature = dataSet.GetTCFeature(request->FeatureId);
+                                if (!distributedFeature.IsEmpty(deviceIdx)) {
+                                    features.push_back({
+                                        request->DatasetFeatureId,
+                                        request->FeatureId,
+                                        distributedFeature.At(deviceIdx),
+                                        request->BaseValue
+                                    });
+                                }
+                            }
+                            deviceFeatures.Set(deviceIdx, std::move(features));
+                        }
+
+                        WriteLazyCompressedFeatures(
+                            deviceFeatures,
+                            dataSet.GetSamplesMapping(),
+                            pathWithScheme,
+                            CompressedIndex.FlatStorage);
+                    }
+                }
+            } else {
+                for (const auto& requests : LazyFeatureWriteRequests) {
+                    CB_ENSURE_INTERNAL(
+                        requests.empty(),
+                        "Lazy dataset loading does not support feature parallel layout");
+                }
+            }
+            LazyFeatureWriteRequests.clear();
+        }
 
         void DropLoaders() {
             if (NeedToDropLoaders) {
