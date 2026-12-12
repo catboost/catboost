@@ -81,7 +81,9 @@ void SetValue(int val);
 
 #### Macros
 
-If you do have to use a macro, you need to make sure that it is unique (for example, it should match the hierarchy of directories in the path to this file). If the macro is intended to be used as part of your library's API, then the macro must have the `Y_` prefix (for example, see the macros in `util/system/compiler.h`).
+If you do have to use macros, you need to make sure that their names are unique. In order to do that it is recommended to add a prefix to the macro name that contains the path in the repository to the file that contains this macro (with path separators replaced with `_`).
+
+If the macro is intended to be used as part of your library's API, then the macro must have the `Y_` prefix (for example, see the macros in `util/system/compiler.h`).
 
 #### Enumerations
 
