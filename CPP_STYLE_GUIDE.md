@@ -626,7 +626,7 @@ Include files should be specified in the order of less general to more general (
 #include <util/system/yassert.h>
 ```
 
-- C header files.
+- C++ standard library header files.
 ```cpp
 #include <cmath>
 #include <cstdio>
