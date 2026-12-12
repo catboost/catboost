@@ -5327,11 +5327,14 @@ class CatBoostClassifier(CatBoost):
             - 'AnyImprovement' - reduce the descent step until the value of loss function is less than before the step; supported on CPU and GPU
             - 'Armijo' - reduce the descent step until Armijo condition is satisfied; supported on GPU only
 
-    model_shrink_rate : float, [default=0]
+    model_shrink_rate : float, [default is set automatically]
         This parameter enables shrinkage of model at the start of each iteration. CPU only.
+        The usual default is 0. With nonzero monotone constraints it is 0.01 in Constant mode
+        or 0.2 in Decreasing mode. Langevin boosting uses 0.001 or 0.01, respectively, even
+        with monotone constraints. See posterior_sampling for its data-dependent rate.
         For Constant mode shrinkage coefficient is calculated as (1 - model_shrink_rate * learning_rate).
         For Decreasing mode shrinkage coefficient is calculated as (1 - model_shrink_rate / iteration).
-        Shrinkage coefficient should be in [0, 1).
+        The resulting multiplier is in (0, 1].
 
     model_shrink_mode : string, [default=None]
         Mode of shrinkage coefficient calculation. CPU only.
