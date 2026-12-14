@@ -45,7 +45,7 @@ target_compile_options(_hnsw PRIVATE
 target_link_libraries(_hnsw PUBLIC
   contrib-libs-cxxsupp
   yutil
-  build-cow-on
+  build-cow-off
   Python3::Module
   cpp-hnsw-helpers
   cpp-hnsw-index
@@ -54,6 +54,7 @@ target_link_libraries(_hnsw PUBLIC
   cpp-online_hnsw-base
   cpp-online_hnsw-dense_vectors
   library-cpp-pair_vector_distance
+  tools-cython-deps
 )
 
 target_cython_sources(_hnsw PRIVATE

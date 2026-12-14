@@ -6,6 +6,7 @@
 #include <util/stream/str.h>
 #include <util/string/join.h>
 #include <util/digest/multi.h>
+#include <util/system/unaligned_mem.h>
 
 Y_UNIT_TEST_SUITE(TBlockCodecsTest) {
     using namespace NBlockCodecs;
@@ -14,6 +15,67 @@ Y_UNIT_TEST_SUITE(TBlockCodecsTest) {
         TBuffer bb;
         bb.Assign(b.data(), b.size());
         return bb;
+    }
+
+    Y_UNIT_TEST(TestCodecPropertiesByName) {
+        UNIT_ASSERT(GetCodecProperties("zstd08_3").SupportsStreamingBlockEncode());
+        UNIT_ASSERT(GetCodecProperties("zstd_3").SupportsStreamingBlockEncode());
+        UNIT_ASSERT(GetCodecProperties("zstd_fast_2").SupportsStreamingBlockEncode());
+        UNIT_ASSERT(!GetCodecProperties("lz4").SupportsStreamingBlockEncode());
+        UNIT_ASSERT(!GetCodecProperties("null").SupportsStreamingBlockEncode());
+        for (const TStringBuf name : ListAllCodecs()) {
+            if (name.StartsWith("zstd06_")) {
+                UNIT_ASSERT(!GetCodecProperties(name).SupportsStreamingBlockEncode());
+            }
+        }
+        UNIT_ASSERT_EXCEPTION(GetCodecProperties("zstd08_0"), TNotFound);
+    }
+
+    Y_UNIT_TEST(TestStreamingEncoderProducesOneDecodableBlock) {
+        const TString head(200 * 1024, 'a');
+        const TString tail(100 * 1024 + 17, 'b');
+        const TString expected = TString::Join(head, tail);
+        const TString prefix = "existing header";
+        for (const TStringBuf name : {TStringBuf("zstd_3"), TStringBuf("zstd_fast_2")}) {
+            const TCodecProperties properties = GetCodecProperties(name);
+            TString appended = prefix;
+            const THolder<IOutputStream> unknownSize = properties.TryMakeStreamingBlockEncoder(appended);
+            UNIT_ASSERT(unknownSize);
+            unknownSize->Write(head);
+            unknownSize->Write(tail);
+            unknownSize->Finish();
+            UNIT_ASSERT(appended.StartsWith(prefix));
+            UNIT_ASSERT_VALUES_EQUAL(Codec(name)->Decode(TStringBuf(appended).SubStr(prefix.size())), expected);
+
+            TStringStream output;
+            const THolder<IOutputStream> knownSize = properties.TryMakeStreamingBlockEncoder(output, expected.size());
+            UNIT_ASSERT(knownSize);
+            knownSize->Write(head);
+            knownSize->Write(tail);
+            knownSize->Finish();
+            UNIT_ASSERT_VALUES_EQUAL(Codec(name)->Decode(output.Str()), expected);
+        }
+        TString output = prefix;
+        UNIT_ASSERT(!GetCodecProperties("lz4").TryMakeStreamingBlockEncoder(output));
+        UNIT_ASSERT_VALUES_EQUAL(output, prefix);
+    }
+
+    Y_UNIT_TEST(TestLz4SafeRejectsIncorrectDecompressedLength) {
+        const TString data(4096, 'a');
+        for (const auto& name : ListAllCodecs()) {
+            const auto* codec = Codec(name);
+            if (!codec->Name().StartsWith("lz4-") || !codec->Name().EndsWith("-safe")) {
+                continue;
+            }
+
+            const TString encoded = codec->Encode(data);
+            UNIT_ASSERT_VALUES_EQUAL(codec->Decode(encoded), data);
+            for (const ui64 length : {ui64(2048), ui64(32768)}) {
+                TString corrupt = encoded;
+                WriteUnaligned<ui64>(corrupt.begin(), length);
+                UNIT_ASSERT_EXCEPTION(codec->Decode(corrupt), TDataError);
+            }
+        }
     }
 
     void TestAllAtOnce(size_t n, size_t m) {

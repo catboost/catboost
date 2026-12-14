@@ -1,19 +1,18 @@
-import itertools
 import os
 import os.path
 import sys
 import json
 import subprocess
 import optparse
-import textwrap
+import shlex
 
 # Explicitly enable local imports
 # Don't forget to add imported scripts to inputs of the calling command!
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
-import process_command_files as pcf
-import thinlto_cache
+import process_command_files as pcf  # noqa: E402
+import thinlto_cache  # noqa: E402
 
-from process_whole_archive_option import ProcessWholeArchiveOption
+from process_whole_archive_option import ProcessWholeArchiveOption  # noqa: E402
 
 
 def remove_excessive_flags(cmd):
@@ -36,6 +35,46 @@ def remove_libs(cmd, libs):
         flags.append(flag)
 
     return flags
+
+
+def with_lld_threads(cmd, arch, threads):
+    """Apply runtime parallelism only to ELF LLD, preserving the graph command."""
+    if threads is None or arch not in ('LINUX', 'ANDROID', 'FREEBSD'):
+        return cmd
+
+    # Inspect response files too: the driver can select a different linker there.
+    args = []
+    for arg in cmd:
+        if pcf.is_cmdfile_arg(arg):
+            content = '\n'.join(pcf.read_from_command_file(pcf.cmdfile_path(arg)))
+            args.extend(shlex.split(content))
+        else:
+            args.append(arg)
+    if any(arg.startswith('@') for arg in args):
+        return cmd
+
+    linker_path = None
+    linker = None
+    for index, arg in enumerate(args):
+        if arg.startswith('--ld-path='):
+            linker_path = arg[len('--ld-path=') :]
+        elif arg == '--ld-path' and index + 1 < len(args):
+            linker_path = args[index + 1]
+        elif arg.startswith('-fuse-ld='):
+            linker = arg[len('-fuse-ld=') :]
+        elif arg == '-fuse-ld' and index + 1 < len(args):
+            linker = args[index + 1]
+
+    if linker_path is not None:
+        if os.path.basename(linker_path) != 'ld.lld':
+            return cmd
+    elif linker != 'lld':
+        return cmd
+
+    threads = int(threads)
+    if threads <= 0:
+        raise ValueError('_YA_LLD_THREADS requires a positive integer')
+    return cmd + ['-Wl,--threads={}'.format(threads)]
 
 
 def parse_args(args):
@@ -73,6 +112,12 @@ if __name__ == '__main__':
         if res:
             args = json.loads(res)[1:]
 
+    # inputs meant for the plugins only (see LD_PLUGIN), never for the linker
+    if '--start-plugin-inputs' in args:
+        ib = args.index('--start-plugin-inputs')
+        ie = args.index('--end-plugin-inputs')
+        args = args[:ib] + args[ie + 1 :]
+
     opts, args = parse_args(args)
     args = pcf.skip_markers(args)
 
@@ -94,6 +139,7 @@ if __name__ == '__main__':
         stdout = sys.stdout
 
     thinlto_cache.preprocess(opts, cmd)
+    cmd = with_lld_threads(cmd, opts.arch, os.environ.get('_YA_LLD_THREADS'))
     rc = subprocess.call(cmd, shell=False, stderr=sys.stderr, stdout=stdout)
     thinlto_cache.postprocess(opts)
 

@@ -30,6 +30,9 @@ except ImportError:
 data_file = lib.data_file
 
 
+polars_version = tuple(map(int, pl.__version__.split('.')[:2]))
+
+
 ROTTEN_TOMATOES_TRAIN_FILE = data_file('rotten_tomatoes', 'train')
 ROTTEN_TOMATOES_TRAIN_SMALL_NO_QUOTES_FILE = data_file('rotten_tomatoes', 'train_small_no_quotes')
 ROTTEN_TOMATOES_TEST_FILE = data_file('rotten_tomatoes', 'test')
@@ -1000,16 +1003,28 @@ def test_features_mixed_types():
     ]
     dataset_from_files.set_feature_names(feature_names)
 
-    dataset_pl = pl.read_csv(
-        ROTTEN_TOMATOES_WITH_EMBEDDINGS_TRAIN_FILE,
-        separator='\t',
-        has_header=False,
-        missing_utf8_is_empty_string=True,
-        new_columns=column_description['column_names'],
-        schema_overrides={
+    if polars_version < (2, 0):
+        schema_overrides = {
             f'column_{i+1}': pl.String for i in (list(embeddings_sizes.keys()) + [14])
         }
-    )
+    else:
+        schema_overrides = {
+            column_description['column_names'][i]: pl.String for i in (list(embeddings_sizes.keys()) + [14])
+        }
+
+    read_csv_params = {
+        'source': ROTTEN_TOMATOES_WITH_EMBEDDINGS_TRAIN_FILE,
+        'separator': '\t',
+        'has_header': False,
+        'new_columns': column_description['column_names'],
+        'schema_overrides': schema_overrides,
+    }
+    if polars_version < (2, 0):
+        read_csv_params['missing_utf8_is_empty_string'] = True
+    else:
+        read_csv_params['empty_string_is_null'] = False
+
+    dataset_pl = pl.read_csv(**read_csv_params)
 
     for i, size in embeddings_sizes.items():
         dataset_pl = dataset_pl.with_columns(

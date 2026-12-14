@@ -85,12 +85,24 @@ _NumpyAwareEncoder = _catboost._NumpyAwareEncoder
 FeaturesData = _catboost.FeaturesData
 _have_equal_features = _catboost._have_equal_features
 SPARSE_MATRIX_TYPES = _catboost.SPARSE_MATRIX_TYPES
+SPARSE_ARRAY_TYPES = (
+    scipy.sparse.csr_array,
+    scipy.sparse.coo_array,
+    scipy.sparse.bsr_array,
+    scipy.sparse.csc_array,
+    scipy.sparse.dok_array,
+    scipy.sparse.lil_array,
+) if hasattr(scipy.sparse, 'sparray') else ()
 MultiTargetCustomMetric = _catboost.MultiTargetCustomMetric
 MultiTargetCustomObjective = _catboost.MultiTargetCustomObjective
 MultiRegressionCustomMetric = _catboost.MultiTargetCustomMetric  # for compatibility
 MultiRegressionCustomObjective = _catboost.MultiTargetCustomObjective  # for compatibility
 fspath = _catboost.fspath
 _eval_metric_util = _catboost._eval_metric_util
+
+
+class CatBoostValueError(CatBoostError, ValueError):
+    """CatBoost error caused by an invalid input value."""
 
 
 logger = logging.getLogger(__name__)
@@ -102,6 +114,14 @@ INTEGER_TYPES = (integer_types, np.integer)
 FLOAT_TYPES = (float, np.floating)
 STRING_TYPES = (string_types,)
 ARRAY_TYPES = (list, np.ndarray, pd.DataFrame, pd.Series, pl.DataFrame, pl.Series)
+
+# names of pandas nullable extension dtypes for numeric and boolean data
+_PANDAS_NULLABLE_NUMERIC_DTYPE_NAMES = frozenset([
+    'Int8', 'Int16', 'Int32', 'Int64',
+    'UInt8', 'UInt16', 'UInt32', 'UInt64',
+    'Float32', 'Float64',
+    'boolean'
+])
 
 if sys.version_info >= (3, 6):
     PATH_TYPES = STRING_TYPES + (os.PathLike,)
@@ -660,8 +680,9 @@ class Pool(_PoolBase):
 
         Parameters
         ----------
-        data : list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame or FeaturesData or string or os.PathLike
+        data : list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame or scipy.sparse array or matrix or FeaturesData or string or os.PathLike
             Data source of Pool.
+            SciPy sparse arrays and matrices are supported in CSR, COO, BSR, CSC, DOK and LIL formats.
             If list or numpy.ndarrays or pandas.DataFrame or pandas.Series or polars.DataFrame,
               giving 2 dimensional array like data.
             If FeaturesData - see FeaturesData description for details, 'cat_features' and 'feature_names'
@@ -794,6 +815,10 @@ class Pool(_PoolBase):
         """
         with log_fixup(log_cout, log_cerr):
             if data is not None:
+                if isinstance(data, SPARSE_ARRAY_TYPES):
+                    if data.ndim != 2:
+                        raise CatBoostError("Input sparse array must be two-dimensional, got shape {}".format(data.shape))
+                    data = getattr(scipy.sparse, data.format + '_matrix')(data)
                 self._check_data_type(data)
                 self._check_data_empty(data)
                 if pairs is not None and isinstance(data, PATH_TYPES) != isinstance(pairs, PATH_TYPES):
@@ -953,7 +978,7 @@ class Pool(_PoolBase):
         if not isinstance(data, (PATH_TYPES, ARRAY_TYPES, SPARSE_MATRIX_TYPES, FeaturesData)):
             raise CatBoostError(
                 ("Invalid data type={}: must be list, numpy.ndarray, pandas.DataFrame, pandas.Series, polars.DataFrame, catboost.FeaturesData, " +
-                 "scipy.sparse matrix or a path to a file (str or os.PathLike)").format(type(data))
+                 "scipy.sparse array or matrix, or a path to a file (str or os.PathLike)").format(type(data))
             )
 
     def _check_data_empty(self, data):
@@ -1107,6 +1132,7 @@ class Pool(_PoolBase):
     def _check_transform_tags(self, tags, feature_names):
         if not isinstance(tags, dict):
             raise CatBoostError("Invalid feature_tags type={}: must be dict like.".format(type(tags)))
+        tags = deepcopy(tags)
         for tag_name, tag_features in tags.items():
             if not isinstance(tag_features, dict):
                 raise CatBoostError("Invalid type of value in feature_tags by key {}, value type is {}: must be dict like.".format(tag_name, type(tag_features)))
@@ -1349,7 +1375,12 @@ class Pool(_PoolBase):
 
     def _label_if_pandas_to_numpy(self, label):
         if isinstance(label, pd.Series):
-            label = label.values
+            if label.dtype.name in _PANDAS_NULLABLE_NUMERIC_DTYPE_NAMES:
+                # pandas nullable numeric/boolean extension dtypes:
+                # convert to float64 with missing values (pandas.NA) represented as NaN
+                label = label.to_numpy(dtype=np.float64, na_value=np.nan)
+            else:
+                label = label.values
         if isinstance(label, pd.DataFrame):
             label = label.values
         return label
@@ -1555,7 +1586,7 @@ def _build_train_pool(X, y, cat_features, text_features, embedding_features, pai
         train_pool = Pool(data=X, pairs=pairs, graph=graph, column_description=column_description)
     else:
         if y is None:
-            raise CatBoostError("y has not initialized in fit(): X is not catboost.Pool object, y must be not None in fit().")
+            raise CatBoostError("y has not been initialized in fit(): X is not catboost.Pool object, y must be not None in fit().")
         train_pool = Pool(X, y, cat_features=cat_features, text_features=text_features, embedding_features=embedding_features, pairs=pairs, graph=graph, weight=sample_weight, group_id=group_id,
                           group_weight=group_weight, subgroup_id=subgroup_id, pairs_weight=pairs_weight, baseline=baseline)
     return train_pool
@@ -1822,6 +1853,11 @@ class _CatBoostBase(object):
         if '__model' in state:
             self._load_from_blob(state['__model'])
             del state['__model']
+            # `_load_from_blob` now refreshes `_init_params` from the model, but
+            # pickle round-trips must restore the exact init params captured by
+            # `__getstate__` (which are still in `state` below) — not the
+            # model-derived defaults.
+            self._init_params = {}
         if '_test_eval' in state:
             self._set_test_evals([state['_test_eval']])
             del state['_test_eval']
@@ -2001,12 +2037,9 @@ class _CatBoostBase(object):
     def _load_model(self, model_file, format):
         if not isinstance(model_file, PATH_TYPES):
             raise CatBoostError("Invalid fname type={}: must be str or os.PathLike.".format(type(model_file)))
-        self._init_params = {}
         self._object._load_model(model_file, format)
         self._set_trained_model_attributes()
-        for key, value in iteritems(self._get_params_from_model_updated_with_init_params()):
-            self._init_params[key] = value
-        self._canonized_params = None
+        self._refresh_params_from_model()
 
     def _serialize_model(self):
         return self._object._serialize_model()
@@ -2018,10 +2051,18 @@ class _CatBoostBase(object):
     def _load_from_blob(self, blob):
         self._deserialize_model(blob)
         self._set_trained_model_attributes()
+        self._refresh_params_from_model()
 
     def _load_from_stream(self, stream):
         self._object._load_from_stream(stream)
         self._set_trained_model_attributes()
+        self._refresh_params_from_model()
+
+    def _refresh_params_from_model(self):
+        self._init_params = {}
+        for key, value in iteritems(self._get_params_from_model_updated_with_init_params()):
+            self._init_params[key] = value
+        self._canonized_params = None
 
     def _sum_models(self, models_base, weights=None, ctr_merge_policy='IntersectingCountersAverage'):
         if weights is None:
@@ -2240,11 +2281,9 @@ class _CatBoostBase(object):
             'check_do_not_raise_errors_in_init_or_set_params':
                 'TODO: https://github.com/catboost/catboost/issues/2997',
             'check_estimator_sparse_array':
-                'TODO: support scipy.sparse sparse arrays. https://github.com/catboost/catboost/issues/3000',
+                'CatBoost does not support scipy.sparse.dia_array',
             'check_estimator_sparse_matrix':
                 'CatBoost does not support scipy.sparse.dia_matrix',
-            'check_estimator_sparse_tag':
-                'support scipy.sparse sparse arrays. https://github.com/catboost/catboost/issues/3000',
             'check_estimators_empty_data_messages':
                 'TODO: raise ValueError instead of generic CatBoostError.'
                 ' https://github.com/catboost/catboost/issues/2996',
@@ -2254,9 +2293,6 @@ class _CatBoostBase(object):
             'check_fit1d':
                 'TODO: CatBoost API allows to pass 1d array as features data (as a single feature),'
                 ' maybe this behavior should be tunable in the future',
-            'check_fit2d_1sample':
-                'TODO: raise ValueError mentioning "sample" instead of a current error. '
-                'https://github.com/catboost/catboost/issues/3003',
             'check_fit2d_predict1d':
                 'TODO: CatBoost API allows to pass 1d array for prediction for a single sample,'
                 ' maybe this behavior should be tunable in the future',
@@ -2271,7 +2307,7 @@ class _CatBoostBase(object):
             'check_sample_weight_equivalence_on_dense_data':
                 'TODO: https://github.com/catboost/catboost/issues/3005',
             'check_sample_weight_equivalence_on_sparse_data':
-                'support scipy.sparse sparse arrays. https://github.com/catboost/catboost/issues/3000',
+                'TODO: https://github.com/catboost/catboost/issues/3005',
             'check_sample_weights_shape':
                 'TODO: raise ValueError instead of generic CatBoostError.'
                 ' https://github.com/catboost/catboost/issues/2996',
@@ -2533,12 +2569,12 @@ def _params_type_cast(params):
 
 
 def _is_data_single_object(data):
-    if isinstance(data, (Pool, FeaturesData, pd.DataFrame) + SPARSE_MATRIX_TYPES):
+    if isinstance(data, (Pool, FeaturesData, pd.DataFrame, SPARSE_MATRIX_TYPES, SPARSE_ARRAY_TYPES)):
         return False
     if not isinstance(data, ARRAY_TYPES):
         raise CatBoostError(
             "Invalid data type={} : must be list, numpy.ndarray, pandas.Series, pandas.DataFrame, polars.Series, polars.DataFrame"
-            " scipy.sparse matrix, catboost.FeaturesData or catboost.Pool".format(type(data))
+            ", scipy.sparse array or matrix, catboost.FeaturesData or catboost.Pool".format(type(data))
         )
     return len(np.shape(data)) == 1
 
@@ -2768,13 +2804,21 @@ class CatBoost(_CatBoostBase):
             allow_clear_pool = train_params["allow_clear_pool"]
 
             with plot_wrapper(plot, plot_file, 'Training plots', [_get_train_dir(params)]):
-                self._train(
-                    train_pool,
-                    train_params["eval_sets"],
-                    params,
-                    allow_clear_pool,
-                    train_params["init_model"]
-                )
+                try:
+                    self._train(
+                        train_pool,
+                        train_params["eval_sets"],
+                        params,
+                        allow_clear_pool,
+                        train_params["init_model"]
+                    )
+                except CatBoostError as error:
+                    # Explicit or existing quantization borders can make a single sample trainable.
+                    if train_pool.num_row() == 1 and str(error).endswith("All features are either constant or ignored."):
+                        raise CatBoostValueError(
+                            "Cannot fit CatBoost on 1 sample: all features are either constant or ignored."
+                        ) from error
+                    raise
 
             # Have property feature_importance possibly set
             loss = self._object._get_loss_function_name()
@@ -2935,7 +2979,19 @@ class CatBoost(_CatBoostBase):
             If this parameter is a string or os.PathLike, load initial model from the path specified by this string.
 
         callbacks : list, optional (default=None)
-            List of callback objects that are applied at end of each iteration.
+            List of callback objects that are invoked at the end of each iteration.
+            Each callback must implement the `after_iteration(self, info)` method, where `info` has attributes:
+                iteration : int
+                    Number of completed iterations (starts from 1).
+                metrics : dict
+                    Metric values for all completed iterations, in the same format as `get_evals_result()`:
+                    {'learn': {metric_name: [values]}, 'validation': {metric_name: [values]}}.
+                    If several evaluation datasets are passed in `eval_set`, their keys are
+                    'validation_0', 'validation_1', ... instead of 'validation'.
+                    If no evaluation datasets are passed, there are no validation keys, only 'learn'.
+            The method must return True to continue training or False to stop it.
+            Callbacks are invoked in the listed order; the callbacks after the one that returned False are skipped.
+            Supported only for training on CPU.
 
         log_cout: output stream or callback for logging (default=None)
             If None is specified, sys.stdout is used
@@ -3455,7 +3511,7 @@ class CatBoost(_CatBoostBase):
                 Dataset specification is needed only in case if the model does not contain leaf weight information (trained with CatBoost v < 0.9).
             If type == 'PredictionDiff' data must contain a matrix of feature values of shape (2, n_features).
                 Possible types are catboost.Pool or list of lists or numpy.ndarray or pandas.DataFrame or pandas.Series
-                or polars.DataFrame or catboost.FeaturesData or pandas.SparseDataFrame or scipy.sparse.spmatrix
+                or polars.DataFrame or catboost.FeaturesData or pandas.SparseDataFrame or scipy.sparse array or matrix
             If type == 'FeatureImportance'
                 See 'PredictionValuesChange' for non-ranking metrics and 'LossFunctionChange' for ranking metrics.
             If type == 'Interaction'
@@ -3690,7 +3746,7 @@ class CatBoost(_CatBoostBase):
         update_method : string, optional (default='SinglePoint')
             Possible values:
                 - SinglePoint
-                - TopKLeaves (It is posible to set top size : TopKLeaves:top=2)
+                - TopKLeaves (It is possible to set top size : TopKLeaves:top=2)
                 - AllPoints
             Description of the update set methods are given in section 3.1.3 of the paper.
 
@@ -3783,6 +3839,7 @@ class CatBoost(_CatBoostBase):
                 * pmml_model_version : string
         pool : catboost.Pool or list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame or catboost.FeaturesData
             Training dataset.
+            Required if the model contains categorical features and the format is 'cpp', 'python', 'json' or 'onnx'.
         """
         if not self.is_fitted():
             raise CatBoostError("There is no trained model to use save_model(). Use fit() to train model. Then use this method.")
@@ -4957,7 +5014,7 @@ class CatBoostClassifier(CatBoost):
         Number of iterations which overfitting detector will wait after new best error.
     od_type : string, [default=None]
         Type of overfitting detector which will be used in program.
-        Posible values:
+        Possible values:
             - 'IncToDec'
             - 'Iter'
         For 'Iter' type od_pval must not be set.
@@ -5584,7 +5641,19 @@ class CatBoostClassifier(CatBoost):
             If this parameter is a string or os.PathLike, load initial model from the path specified by this string.
 
         callbacks : list, optional (default=None)
-            List of callback objects that are applied at end of each iteration.
+            List of callback objects that are invoked at the end of each iteration.
+            Each callback must implement the `after_iteration(self, info)` method, where `info` has attributes:
+                iteration : int
+                    Number of completed iterations (starts from 1).
+                metrics : dict
+                    Metric values for all completed iterations, in the same format as `get_evals_result()`:
+                    {'learn': {metric_name: [values]}, 'validation': {metric_name: [values]}}.
+                    If several evaluation datasets are passed in `eval_set`, their keys are
+                    'validation_0', 'validation_1', ... instead of 'validation'.
+                    If no evaluation datasets are passed, there are no validation keys, only 'learn'.
+            The method must return True to continue training or False to stop it.
+            Callbacks are invoked in the listed order; the callbacks after the one that returned False are skipped.
+            Supported only for training on CPU.
 
         log_cout: output stream or callback for logging (default=None)
             If None is specified, sys.stdout is used
@@ -5911,7 +5980,7 @@ class CatBoostClassifier(CatBoost):
                 raise CatBoostError("Wrong initializing y: X is catboost.Pool object, y must be initialized inside catboost.Pool.")
             y = X.get_label()
             if y is None:
-                raise CatBoostError("Label in X has not initialized.")
+                raise CatBoostError("Label in X has not been initialized.")
         if isinstance(y, pd.DataFrame):
             if len(y.columns) != 1:
                 raise CatBoostError("y is pandas.DataFrame and has {} columns, but must have exactly one.".format(len(y.columns)))
@@ -5923,6 +5992,8 @@ class CatBoostClassifier(CatBoost):
         elif y is None:
             raise CatBoostError("y should be specified.")
         y = np.array(y)
+        if y.ndim == 2 and y.shape[1] == 1:
+            y = y.reshape(-1)
         predicted_classes = self._predict(
             X,
             prediction_type='Class',
@@ -6218,7 +6289,19 @@ class CatBoostRegressor(CatBoost):
             If this parameter is a string or os.PathLike, load initial model from the path specified by this string.
 
         callbacks : list, optional (default=None)
-            List of callback objects that are applied at end of each iteration.
+            List of callback objects that are invoked at the end of each iteration.
+            Each callback must implement the `after_iteration(self, info)` method, where `info` has attributes:
+                iteration : int
+                    Number of completed iterations (starts from 1).
+                metrics : dict
+                    Metric values for all completed iterations, in the same format as `get_evals_result()`:
+                    {'learn': {metric_name: [values]}, 'validation': {metric_name: [values]}}.
+                    If several evaluation datasets are passed in `eval_set`, their keys are
+                    'validation_0', 'validation_1', ... instead of 'validation'.
+                    If no evaluation datasets are passed, there are no validation keys, only 'learn'.
+            The method must return True to continue training or False to stop it.
+            Callbacks are invoked in the listed order; the callbacks after the one that returned False are skipped.
+            Supported only for training on CPU.
 
         log_cout: output stream or callback for logging (default=None)
             If None is specified, sys.stdout is used
@@ -6345,7 +6428,7 @@ class CatBoostRegressor(CatBoost):
                 raise CatBoostError("Wrong initializing y: X is catboost.Pool object, y must be initialized inside catboost.Pool.")
             y = X.get_label()
             if y is None:
-                raise CatBoostError("Label in X has not initialized.")
+                raise CatBoostError("Label in X has not been initialized.")
         elif y is None:
             raise CatBoostError("y should be specified.")
         y = np.array(y, dtype=np.float64)
@@ -6628,7 +6711,19 @@ class CatBoostRanker(CatBoost):
             Continue training starting from the existing model.
             If this parameter is a string or os.PathLike, load initial model from the path specified by this string.
         callbacks : list, optional (default=None)
-            List of callback objects that are applied at end of each iteration.
+            List of callback objects that are invoked at the end of each iteration.
+            Each callback must implement the `after_iteration(self, info)` method, where `info` has attributes:
+                iteration : int
+                    Number of completed iterations (starts from 1).
+                metrics : dict
+                    Metric values for all completed iterations, in the same format as `get_evals_result()`:
+                    {'learn': {metric_name: [values]}, 'validation': {metric_name: [values]}}.
+                    If several evaluation datasets are passed in `eval_set`, their keys are
+                    'validation_0', 'validation_1', ... instead of 'validation'.
+                    If no evaluation datasets are passed, there are no validation keys, only 'learn'.
+            The method must return True to continue training or False to stop it.
+            Callbacks are invoked in the listed order; the callbacks after the one that returned False are skipped.
+            Supported only for training on CPU.
 
         log_cout: output stream or callback for logging (default=None)
             If None is specified, sys.stdout is used
@@ -6729,7 +6824,7 @@ class CatBoostRanker(CatBoost):
         denominator : str
             NDCG, Denominator type: 'LogPosition' or 'Position'
         group_weight : list or numpy.ndarray or pandas.DataFrame or pandas.Series
-            Group weights.
+            Group weights. If X is a Pool and group_weight is not specified, group weights from X are used.
         thread_count : int, optional (default=-1)
             Number of threads to work with.
         Returns
@@ -6749,6 +6844,8 @@ class CatBoostRanker(CatBoost):
             if group_id is not None:
                 raise CatBoostError("Wrong initializing group_id: X is catboost.Pool object, group_id must be initialized inside catboost.Pool.")
             group_id = X.get_group_id_hash()
+            if group_weight is None:
+                group_weight = X.get_group_weight()
 
         if y is None:
             raise CatBoostError("y must be initialized.")
@@ -7006,79 +7103,82 @@ def sample_gaussian_process(X, y, eval_set=None,
     model_shrink_rate = (random_strength / sigma) ** 2 / N
 
     output_models = []
-    tmp_file = tempfile.NamedTemporaryFile()
-    prior_model_tmp_file = tmp_file.name
+    try:
+        tmp_file = tempfile.NamedTemporaryFile(delete=False)
+        prior_model_tmp_file = tmp_file.name
+        tmp_file.close()
+        for sample in range(samples):
+            prior_y = random_generator.normal(scale=eps, size=N)
+            prior = CatBoostRegressor(
+                random_seed=prior_seeds[sample],
+                iterations=prior_iterations,
+                learning_rate=eps,
+                loss_function='RMSE',
+                bootstrap_type='No',
+                depth=depth,
+                verbose=False,
+                leaf_estimation_backtracking="No",
+                boost_from_average=False,
+                random_strength=1/eps,
+                random_score_type=random_score_type,
+                l2_leaf_reg=0,
+                score_function="L2",
+                boosting_type='Plain'
+            )
+            prior.fit(
+                X,
+                prior_y,
+                cat_features=cat_features,
+                text_features=text_features,
+                embedding_features=embedding_features,
+                use_best_model=False
+            )
 
-    for sample in range(samples):
-        prior_y = random_generator.normal(scale=eps, size=N)
-        prior = CatBoostRegressor(
-            random_seed=prior_seeds[sample],
-            iterations=prior_iterations,
-            learning_rate=eps,
-            loss_function='RMSE',
-            bootstrap_type='No',
-            depth=depth,
-            verbose=False,
-            leaf_estimation_backtracking="No",
-            boost_from_average=False,
-            random_strength=1/eps,
-            random_score_type=random_score_type,
-            l2_leaf_reg=0,
-            score_function="L2",
-            boosting_type='Plain'
-        )
-        prior.fit(
-            X,
-            prior_y,
-            cat_features=cat_features,
-            text_features=text_features,
-            embedding_features=embedding_features,
-            use_best_model=False
-        )
+            prior.save_model(prior_model_tmp_file, format="json", pool=X)
+            with open(prior_model_tmp_file, "r", encoding='utf-8') as prior_file:
+                prior_json = json.load(prior_file)
+            for tree in prior_json["oblivious_trees"]:
+                for ind, (val, weight) in enumerate(zip(tree["leaf_values"], tree["leaf_weights"])):
+                    tree["leaf_values"][ind] = random_generator.normal(scale=np.sqrt(N / np.sqrt(max(1, weight))))
+            with open(prior_model_tmp_file, "w", encoding='utf-8') as prior_file:
+                json.dump(prior_json, prior_file)
+            prior.load_model(prior_model_tmp_file, format="json")
 
-        prior.save_model(prior_model_tmp_file, format="json", pool=X)
-        with open(prior_model_tmp_file, "r", encoding='utf-8') as prior_file:
-            prior_json = json.load(prior_file)
-        for tree in prior_json["oblivious_trees"]:
-            for ind, (val, weight) in enumerate(zip(tree["leaf_values"], tree["leaf_weights"])):
-                tree["leaf_values"][ind] = random_generator.normal(scale=np.sqrt(N / np.sqrt(max(1, weight))))
-        with open(prior_model_tmp_file, "w") as prior_file:
-            json.dump(prior_json, prior_file)
-        prior.load_model(prior_model_tmp_file, format="json")
+            scale, bias = prior.get_scale_and_bias()
+            prior.set_scale_and_bias(scale * sigma / np.sqrt(prior_iterations),  bias * sigma / np.sqrt(prior_iterations))
 
-        scale, bias = prior.get_scale_and_bias()
-        prior.set_scale_and_bias(scale * sigma / np.sqrt(prior_iterations),  bias * sigma / np.sqrt(prior_iterations))
+            posterior_y = y - prior.predict(X) + random_generator.normal(scale=delta, size=N)
+            posterior = CatBoostRegressor(
+                random_seed=posterior_seeds[sample],
+                iterations=posterior_iterations,
+                learning_rate=learning_rate,
+                model_shrink_rate=model_shrink_rate,
+                loss_function='RMSE',
+                bootstrap_type='No',
+                depth=depth,
+                verbose=verbose,
+                leaf_estimation_backtracking="No",
+                boost_from_average=False,
+                random_strength=random_strength,
+                random_score_type=random_score_type,
+                l2_leaf_reg=0,
+                score_function="L2",
+                boosting_type='Plain'
+            )
+            posterior.fit(
+                X,
+                posterior_y,
+                eval_set=eval_set,
+                cat_features=cat_features,
+                text_features=text_features,
+                embedding_features=embedding_features,
+                use_best_model=False
+            )
 
-        posterior_y = y - prior.predict(X) + random_generator.normal(scale=delta, size=N)
-        posterior = CatBoostRegressor(
-            random_seed=posterior_seeds[sample],
-            iterations=posterior_iterations,
-            learning_rate=learning_rate,
-            model_shrink_rate=model_shrink_rate,
-            loss_function='RMSE',
-            bootstrap_type='No',
-            depth=depth,
-            verbose=verbose,
-            leaf_estimation_backtracking="No",
-            boost_from_average=False,
-            random_strength=random_strength,
-            random_score_type=random_score_type,
-            l2_leaf_reg=0,
-            score_function="L2",
-            boosting_type='Plain'
-        )
-        posterior.fit(
-            X,
-            posterior_y,
-            eval_set=eval_set,
-            cat_features=cat_features,
-            text_features=text_features,
-            embedding_features=embedding_features,
-            use_best_model=False
-        )
-
-        output_models.append(sum_models([prior, posterior], weights=[1, 1]))
-
+            output_models.append(sum_models([prior, posterior], weights=[1, 1]))
+    finally:
+        if os.path.exists(prior_model_tmp_file):
+            os.remove(prior_model_tmp_file)
     return output_models
 
 

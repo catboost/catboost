@@ -2,6 +2,8 @@
 
 #include <library/cpp/yt/error/error_code.h>
 
+#include <library/cpp/yt/system/spin_lock.h>
+
 #include <library/cpp/yt/threading/public.h>
 
 #include <library/cpp/yt/error/mergeable_dictionary.h>
@@ -11,6 +13,7 @@
 
 #include <library/cpp/yt/logging/tag.h>
 
+#include <library/cpp/yt/misc/lazy.h>
 #include <library/cpp/yt/misc/property.h>
 
 #include <util/system/compiler.h>
@@ -63,12 +66,6 @@ void FormatValue(TStringBuilderBase* builder, TErrorCode code, TStringBuf spec);
 
 // Forward declaration.
 class TErrorException;
-
-template <class TValue>
-concept CErrorNestable = requires (TError& error, TValue&& operand)
-{
-    { error <<= std::forward<TValue>(operand) } -> std::same_as<TError&>;
-};
 
 template <class TRange>
 concept CErrorAttributeRange =
@@ -135,7 +132,7 @@ public:
     bool HasOriginAttributes() const;
     TProcessId GetPid() const;
     TStringBuf GetThreadName() const;
-    NThreading::TThreadId GetTid() const;
+    TThreadId GetTid() const;
 
     bool HasDatetime() const;
     TInstant GetDatetime() const;
@@ -236,6 +233,7 @@ public:
     [[nodiscard]] TError With(TAnyMergeableDictionaryRef attributes) const &;
     [[nodiscard]] TError&& With(TAnyMergeableDictionaryRef attributes) &&;
 
+    //! NB: OK errors are dropped as they carry no diagnostics and cannot become inner ones.
     [[nodiscard]] TError With(const TError& innerError) const &;
     [[nodiscard]] TError&& With(const TError& innerError) &&;
     [[nodiscard]] TError With(TError&& innerError) const &;
@@ -247,7 +245,7 @@ public:
     [[nodiscard]] TError&& With(TRange&& innerErrors) &&;
 
     //! Forwards to #With only when #condition holds.
-    //! NB: The operands are evaluated either way.
+    //! NB: The operands are evaluated either way unless wrapped in |YT_LAZY|.
     template <class... TArgs>
     [[nodiscard]] TError WithIf(bool condition, TArgs&&... args) const &;
     template <class... TArgs>
@@ -269,26 +267,6 @@ public:
 
     template <CErrorRange TRange>
     TError& Add(TRange&& innerErrors) &;
-
-    TError& operator <<= (const TErrorAttribute& attribute) &;
-    TError& operator <<= (const std::vector<TErrorAttribute>& attributes) &;
-    TError& operator <<= (const TError& innerError) &;
-    TError& operator <<= (TError&& innerError) &;
-    TError& operator <<= (const std::vector<TError>& innerErrors) &;
-    TError& operator <<= (std::vector<TError>&& innerErrors) &;
-    TError& operator <<= (TAnyMergeableDictionaryRef attributes) &;
-
-    template <CErrorNestable TValue>
-    TError&& operator << (TValue&& operand) &&;
-
-    template <CErrorNestable TValue>
-    TError operator << (TValue&& operand) const &;
-
-    template <CErrorNestable TValue>
-    TError&& operator << (const std::optional<TValue>& rhs) &&;
-
-    template <CErrorNestable TValue>
-    TError operator << (const std::optional<TValue>& rhs) const &;
 
     // The |enricher| is called during TError initial construction and before TErrorOr<> construction. Meant
     // to enrich the error, e.g. by setting generic attributes. Copying TError from another TError or TErrorException
@@ -382,12 +360,16 @@ public:
 
 public:
     TErrorException() = default;
-    TErrorException(const TErrorException& other) = default;
-    TErrorException(TErrorException&& other) = default;
+    TErrorException(const TErrorException& other);
+    TErrorException(TErrorException&& other) noexcept;
+
+    TErrorException& operator=(const TErrorException& other);
+    TErrorException& operator=(TErrorException&& other) noexcept;
 
     const char* what() const noexcept override;
 
 private:
+    YT_DECLARE_SPIN_LOCK(mutable TSpinLock, CachedWhatLock_);
     mutable std::string CachedWhat_;
 };
 

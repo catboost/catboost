@@ -164,5 +164,5 @@ class TestModeNormalizeModel(object):
         scale, bias = '0.1234566', '0.6654322'
         for format in ['Cpp', 'Json', 'Python']:
             text_model = self.set_scale_bias(model, scale, bias, format)
-            assert scale in open(text_model).read(), 'Missing scale in {}'.format(text_model)
-            assert bias in open(text_model).read(), 'Missing bias in {}'.format(text_model)
+            assert scale in open(text_model, encoding='utf-8').read(), 'Missing scale in {}'.format(text_model)
+            assert bias in open(text_model, encoding='utf-8').read(), 'Missing bias in {}'.format(text_model)

@@ -1,5 +1,6 @@
 import os
 import sys
+from pathlib import Path
 from typing import Dict
 
 import pytest
@@ -18,8 +19,10 @@ import sklearn.utils.estimator_checks
 from catboost import (
     CatBoost,
     CatBoostClassifier,
+    CatBoostError,
     CatBoostRegressor,
     CatBoostRanker,
+    CatBoostValueError,
     Pool,
     cv
 )
@@ -108,6 +111,42 @@ def test_sklearn_estimator_api_compatibility(estimator, check):
                 pytest.xfail('TODO: https://github.com/catboost/catboost/issues/3005')
 
     check(estimator)
+
+
+@pytest.mark.parametrize('estimator', [CatBoostClassifier, CatBoostRegressor])
+def test_fit_single_sample_invalid_input_error(estimator):
+    model = estimator(iterations=1, thread_count=1, verbose=False, allow_writing_files=False)
+
+    with pytest.raises(CatBoostValueError, match='1 sample') as exc_info:
+        model.fit([[1.0]], [0])
+
+    assert isinstance(exc_info.value, CatBoostError)
+    assert isinstance(exc_info.value, ValueError)
+
+
+@pytest.mark.parametrize('estimator', [CatBoostClassifier, CatBoostRegressor])
+def test_fit_single_sample_from_quantized_pool(estimator):
+    pool = Pool([[0], [1], [2], [3]], [0, 1, 0, 1])
+    pool.quantize()
+    model = estimator(iterations=1, thread_count=1, verbose=False,
+                      allow_writing_files=False, allow_const_label=True)
+
+    model.fit(pool.slice([0]))
+
+    assert model.is_fitted()
+
+
+@pytest.mark.parametrize('estimator', [CatBoostClassifier, CatBoostRegressor])
+def test_fit_single_sample_with_input_borders(estimator):
+    borders_file = Path(test_output_path('single_sample_input_borders.tsv'))
+    borders_file.write_text('0\t0.5\n', encoding='utf-8')
+    model = estimator(iterations=1, thread_count=1, verbose=False,
+                      allow_writing_files=False, allow_const_label=True,
+                      input_borders=str(borders_file))
+
+    model.fit([[1.0]], [0])
+
+    assert model.is_fitted()
 
 
 def test_custom_splitting_before_cv_sklearn_kfold():

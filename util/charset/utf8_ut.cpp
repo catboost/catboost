@@ -12,6 +12,20 @@ Y_UNIT_TEST_SUITE(TUtfUtilTest) {
         UNIT_ASSERT_EQUAL(GetNumberOfUTF8Chars("привет!"), 7);
     }
 
+    static void CheckUTF8Detect(TStringBuf input, EUTF8Detect defaultExpected, EUTF8Detect strictExpected) {
+        UNIT_ASSERT_EQUAL(UTF8Detect(input), defaultExpected);
+        UNIT_ASSERT_EQUAL(UTF8Detect<StrictUTF8::Yes>(input), strictExpected);
+        UNIT_ASSERT_VALUES_EQUAL(IsUtf(input), defaultExpected != NotUTF8);
+        UNIT_ASSERT_VALUES_EQUAL(IsUtf<StrictUTF8::Yes>(input), strictExpected != NotUTF8);
+    }
+
+    Y_UNIT_TEST(TestUTF8Detect) {
+        CheckUTF8Detect("a", /*defaultExpected*/ ASCII, /*strictExpected*/ ASCII);
+        CheckUTF8Detect("\xED\x9F\xBF", /*defaultExpected*/ UTF8, /*strictExpected*/ UTF8);    // U+D7FF
+        CheckUTF8Detect("\xED\xA0\x80", /*defaultExpected*/ UTF8, /*strictExpected*/ NotUTF8); // U+D800, first surrogate
+        CheckUTF8Detect("\xC0\x80", /*defaultExpected*/ NotUTF8, /*strictExpected*/ NotUTF8);  // overlong NUL
+    }
+
     Y_UNIT_TEST(TestToLowerUtfString) {
         UNIT_ASSERT_VALUES_EQUAL(ToLowerUTF8("xyz XYZ ПРИВЕТ!"), "xyz xyz привет!");
 

@@ -5,6 +5,7 @@
 
 #include <util/generic/buffer.h>
 #include <util/generic/intrlist.h>
+#include <util/generic/vector.h>
 #include <util/generic/yexception.h>
 #include <util/network/address.h>
 #include <util/network/socket.h>
@@ -24,6 +25,21 @@
 using namespace NAddr;
 
 namespace {
+    class THttpAcceptError: public yexception {
+    public:
+        explicit THttpAcceptError(int errorCode)
+            : ErrorCode_(errorCode)
+        {
+        }
+
+        int ErrorCode() const noexcept {
+            return ErrorCode_;
+        }
+
+    private:
+        int ErrorCode_;
+    };
+
     class IPollAble {
     public:
         inline IPollAble() noexcept {
@@ -278,8 +294,8 @@ public:
             Connections->Clear();
         }
 
-        Connections.Destroy();
-        Poller.Destroy();
+        Connections.reset();
+        Poller.reset();
     }
 
     void Shutdown() {
@@ -296,6 +312,7 @@ public:
 
             bool Reply(void*) override {
                 if (!ProcessHeaders()) {
+                    NotifyFailRequest(0);
                     return true;
                 }
 
@@ -347,13 +364,14 @@ public:
 
         void OnPollEvent(TInstant) override {
             SOCKET s = ::accept(S_, nullptr, nullptr);
+            const int errorCode = s == INVALID_SOCKET ? WSAGetLastError() : 0;
 
             if (Server_->Options_.OneShotPoll) {
                 Server_->Poller->WaitReadOneShot(S_, this);
             }
 
             if (s == INVALID_SOCKET) {
-                ythrow yexception() << "accept: " << LastSystemErrorText();
+                ythrow THttpAcceptError(errorCode) << "accept: " << LastSystemErrorText(errorCode);
             }
 
             Server_->AddRequestFromSocket(s, TInstant::Now(), SockAddrRef_);
@@ -403,6 +421,8 @@ public:
                 }
             } catch (const TShouldStop&) {
                 break;
+            } catch (const THttpAcceptError& error) {
+                Cb_->OnAcceptException(error.ErrorCode());
             } catch (...) {
                 Cb_->OnException();
             }
@@ -721,7 +741,7 @@ void TClientRequest::ResetConnection() {
     if (HttpConn_) {
         // send RST packet to client
         HttpConn_->Reset();
-        HttpConn_.Destroy();
+        HttpConn_.reset();
     }
 }
 
@@ -742,6 +762,7 @@ void TClientRequest::Process(void* ThreadSpecificResource) {
             auto maxRequestsPerConnection = HttpServ()->Options().MaxRequestsPerConnection;
             HttpConn_->Output()->EnableKeepAlive(HttpServ()->Options().KeepAliveEnabled && (!maxRequestsPerConnection || Conn_->ReceivedRequests < maxRequestsPerConnection));
             HttpConn_->Output()->EnableCompression(HttpServ()->Options().CompressionEnabled);
+            HttpConn_->Output()->SetContentEncodingPredicate(HttpServ()->Options().ContentEncodingPredicate);
         }
 
         if (!BeforeParseRequestOk(ThreadSpecificResource)) {
@@ -784,6 +805,11 @@ void TClientRequest::ProcessFailRequest(int failstate) {
                 "\r\n"
                 "Service Unavailable\r\n";
 
+    NotifyFailRequest(failstate);
+    Output().Flush();
+}
+
+void TClientRequest::NotifyFailRequest(int failstate) {
     TString url;
 
     if (!strnicmp(RequestString.data(), "GET ", 4)) {
@@ -811,11 +837,14 @@ void TClientRequest::ProcessFailRequest(int failstate) {
     const THttpServer::ICallBack::TFailLogData d = {
         failstate,
         url,
+        ParseHttpRetCode(Output().FirstLine()),
+        TString(TStringBuf(RequestString).After(' ').Before(' ').Before('?')),
+        &Input().Headers(),
+        TStringBuf(RequestString).After(' ').Before(' '),
     };
 
     // Handling failure...
     Conn_->HttpServ_->Cb_->OnFailRequestEx(d);
-    Output().Flush();
 }
 
 THttpServer* TClientRequest::HttpServ() const noexcept {
@@ -858,6 +887,7 @@ bool TryToBindAddresses(const THttpServerOptions& options, const std::function<v
         return false;
     }
 
+    TVector<TSocket> sockets;
     for (const auto& na : addrs) {
         for (TNetworkAddress::TIterator ai = na.Begin(); ai != na.End(); ++ai) {
             NAddr::TAddrInfo addr(&*ai);
@@ -887,9 +917,15 @@ bool TryToBindAddresses(const THttpServerOptions& options, const std::function<v
                 return false;
             }
 
-            if (callbackOnBoundAddress != nullptr) {
-                (*callbackOnBoundAddress)(socket);
-            }
+            sockets.push_back(std::move(socket));
+        }
+    }
+
+    // Publish listeners only after every address has been bound successfully.
+    // A failed attempt must release all sockets so Start() can be retried.
+    if (callbackOnBoundAddress != nullptr) {
+        for (const auto& socket : sockets) {
+            (*callbackOnBoundAddress)(socket);
         }
     }
 

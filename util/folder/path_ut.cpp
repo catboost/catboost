@@ -55,6 +55,20 @@ namespace {
 } // namespace
 
 Y_UNIT_TEST_SUITE(TFsPathTests) {
+    Y_UNIT_TEST(MkDirPreservesUtf8Names) {
+        TTempDir directory;
+        const auto path = directory.Path().Child("Привет \xF0\x9F\x9A\x80");
+        path.MkDir();
+        UNIT_ASSERT(path.IsDirectory());
+    }
+
+    Y_UNIT_TEST(MkDirsPreservesUtf8Names) {
+        TTempDir directory;
+        const auto path = directory.Path().Child("Привет \xF0\x9F\x9A\x80").Child("nested");
+        path.MkDirs();
+        UNIT_ASSERT(path.IsDirectory());
+    }
+
     Y_UNIT_TEST(TestMkDirs) {
         const TFsPath path = "a/b/c/d/e/f";
         path.ForceDelete();
@@ -260,6 +274,17 @@ Y_UNIT_TEST_SUITE(TFsPathTests) {
         const int mask = Umask(0);
         Umask(mask);
         UNIT_ASSERT_VALUES_EQUAL(stat.Mode & MODE0777, mode & ~mask);
+    }
+#endif
+
+#ifdef _linux_
+    Y_UNIT_TEST(MkDirPreservesStickyBit) {
+        TTempDir directory;
+        const auto path = directory.Path().Child("sticky");
+        path.MkDir(S_IRWXU | S_ISVTX);
+        TFileStat stat;
+        UNIT_ASSERT(path.Stat(stat));
+        UNIT_ASSERT(stat.Mode & S_ISVTX);
     }
 #endif
 
@@ -705,11 +730,12 @@ Y_UNIT_TEST_SUITE(TFsPathTests) {
             // Broken since f8699c0a71a528d287b84cd0bc5b5bb7cec924f0 (5.11 wine-version)
             return;
         }
-        Chmod(testSubdir.c_str(), 0);
-        Y_DEFER {
-            Chmod(testSubdir.c_str(), MODE0777);
-        };
-        TWinFileDenyAccessScope dirAcl(testDir, FILE_WRITE_DATA);
+        // Windows removes a directory for whoever holds DELETE on it or
+        // FILE_DELETE_CHILD on its parent, so both have to be taken away. The
+        // read-only attribute is not one of the ways to stop it: NFs::Remove
+        // drops that attribute first, on purpose, to match unix.
+        TWinFileDenyAccessScope subdirAcl(testSubdir, DELETE);
+        TWinFileDenyAccessScope dirAcl(testDir, FILE_DELETE_CHILD);
 #else
         Chmod(testDir.c_str(), S_IRUSR | S_IXUSR);
         Y_DEFER {

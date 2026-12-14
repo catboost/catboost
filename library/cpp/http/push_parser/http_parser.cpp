@@ -3,6 +3,7 @@
 #include <library/cpp/blockcodecs/stream.h>
 #include <library/cpp/blockcodecs/codecs.h>
 #include <library/cpp/streams/brotli/brotli.h>
+#include <library/cpp/streams/zstd/zstd.h>
 
 #include <util/generic/string.h>
 #include <util/generic/yexception.h>
@@ -88,13 +89,17 @@ bool THttpParser::HeadersParser() {
             DBGOUT("end of headers()");
             ParseHeaderLine();
 
+            if (ChunkConsumer_ && !ChunkConsumer_->OnBegin(*this)) {
+                ChunkConsumer_ = nullptr; // the content is collected as usual
+            }
+
             if (HasContentLength_) {
                 if (ContentLength_ == 0) {
                     return OnEndParsing();
                 }
 
                 if (ContentLength_ < 1000000) {
-                    Content_.reserve(ContentLength_ + 1);
+                    Content_.reserve(Min<ui64>(ContentLength_, ContentLengthReserveLimit_) + 1);
                 }
             }
 
@@ -190,6 +195,9 @@ bool THttpParser::ChunkedContentParser() {
         Content_.append(Data_, rd);
         Data_ += rd;
         ci.LeftBytes_ -= rd;
+        if (ChunkConsumer_ && !ci.LeftBytes_) {
+            FlushChunk();
+        }
     } while (Data_ != DataEnd_);
 
     Parser_ = &THttpParser::ChunkedContentParser;
@@ -268,11 +276,41 @@ void THttpParser::ParseHeaderLine() {
     }
 }
 
+bool THttpParser::IsEofExpected() const noexcept {
+    return Parser_ == &THttpParser::ContentParser && !HasContentLength_ && !ChunkInputState_;
+}
+
 void THttpParser::OnEof() {
-    if (Parser_ == &THttpParser::ContentParser && !HasContentLength_ && !ChunkInputState_) {
-        return; //end of content determined by end of input
+    if (!IsEofExpected()) {
+        throw THttpException() << IncompleteResponseMessage;
     }
-    throw THttpException() << TStringBuf("incompleted http response");
+}
+
+bool THttpParser::TryFinishOnEof() {
+    if (!IsEofExpected()) {
+        return false;
+    }
+    OnContentEnd();
+    return true;
+}
+
+void THttpParser::OnContentEnd() {
+    if (ChunkConsumer_) {
+        if (!ContentEnded_) {
+            ContentEnded_ = true;
+            FlushChunk(); // not chunked content (chunks of chunked content are already passed)
+            ChunkConsumer_->OnEnd();
+        }
+    } else if (DecodeContent_) {
+        DecodeContent(DecodedContent_);
+    }
+}
+
+void THttpParser::FlushChunk() {
+    if (Content_) {
+        ChunkConsumer_->OnChunk(std::move(Content_));
+        Content_.clear();
+    }
 }
 
 bool THttpParser::DecodeContent(TString& decodedContent) const {
@@ -327,6 +365,9 @@ bool THttpParser::DecodeContent(TString& decodedContent) const {
     } else if (ContentEncoding_ == "lz4") {
         const auto* codec = NBlockCodecs::Codec(TStringBuf(ContentEncoding_));
         decodedContent = codec->Decode(Content_);
+    } else if (ContentEncoding_ == "zstd") {
+        TZstdDecompress decoder(&in);
+        decodedContent = decoder.ReadAll();
     } else if (ContentEncoding_ == "br") {
         TBrotliDecompress decoder(&in);
         decodedContent = decoder.ReadAll();

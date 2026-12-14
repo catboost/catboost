@@ -1462,6 +1462,42 @@ def test_save_load_equality(task_type):
     fill_check_model(params, ROTTEN_TOMATOES_TRAIN_FILE, ROTTEN_TOMATOES_TEST_FILE, ROTTEN_TOMATOES_CD_FILE)
 
 
+def test_load_model_preserves_poisson_link():
+    # Regression test for #3103: loading a Poisson model from a blob or a
+    # stream used to silently drop the default link function, so predict()
+    # returned RawFormulaVal (log-scale) instead of the exponentiated target.
+    rng = np.random.default_rng(0)
+    n_objects = 200
+    features = rng.standard_normal((n_objects, 3))
+    coef = rng.standard_normal((3,))
+    target = np.exp(features @ coef + 0.1)  # strictly positive Poisson target
+
+    model = CatBoostRegressor(loss_function='Poisson', iterations=20, verbose=False)
+    model.fit(features, target)
+
+    output_model_path = test_output_path(OUTPUT_MODEL_PATH)
+    model.save_model(output_model_path)
+
+    predictions_from_path = model.predict(features)
+
+    with open(output_model_path, 'rb') as f:
+        model_blob = f.read()
+    model_from_blob = CatBoostRegressor()
+    model_from_blob.load_model(blob=model_blob)
+
+    model_from_stream = CatBoostRegressor()
+    with open(output_model_path, 'rb') as f:
+        model_from_stream.load_model(stream=f, format='cbm')
+
+    assert np.allclose(predictions_from_path, model_from_blob.predict(features))
+    assert np.allclose(predictions_from_path, model_from_stream.predict(features))
+
+    # The default prediction must be the exponentiated target, not the raw
+    # formula value (that was the bug).
+    raw_predictions = model.predict(features, prediction_type='RawFormulaVal')
+    assert not np.allclose(predictions_from_path, raw_predictions)
+
+
 def test_load_model_incorrect_argument(task_type):
     with pytest.raises(CatBoostError):
         cb = CatBoost()
@@ -1734,7 +1770,6 @@ def test_onnx_export(problem_type, boost_from_average):
             'iterations': 5,
             'depth': 4,
 
-            # onnx format export does not yet support categorical features so ignore them
             'ignored_features': train_pool.get_cat_feature_indices(),
             'boost_from_average': boost_from_average
         }
@@ -1844,6 +1879,284 @@ def test_onnx_import(problem_type, boost_from_average):
             # TODO(akhropov): remove when MLTOOLS-4924 is fixed
             loaded_pred = np.array([value[0] for value in loaded_pred])
         assert np.all(canon_pred == loaded_pred)
+
+
+@pytest.mark.parametrize('with_feature_names', [False, True], ids=['with_feature_names=False', 'with_feature_names=True'])
+@pytest.mark.parametrize('with_float_features', [False, True])
+@pytest.mark.parametrize('loss_function,boost_from_average', [
+    ('RMSE', False), ('RMSE', True), ('Logloss', False), ('Logloss', True), ('MultiClass', False),
+])
+def test_onnx_export_with_categorical_features(task_type, with_feature_names, with_float_features, loss_function, boost_from_average):
+    onnx = pytest.importorskip("onnx")
+    onnxruntime = pytest.importorskip("onnxruntime")
+    from catboost.utils import convert_to_onnx_object
+
+    cat_features = [0, 1]
+    feature_names = ['color', 'shape', 'size'] if with_feature_names else None
+    X = np.array([
+        ['a', 'x', 1.0],
+        ['b', 'y', 2.0],
+        ['a', 'y', 3.0],
+        ['b', 'x', 4.0],
+        ['a', 'x', 5.0],
+        ['b', 'y', 6.0],
+        ['a', 'y', 7.0],
+        ['b', 'x', 8.0],
+    ], dtype=object)
+    y = np.array([1.0, 2.0, 1.5, 2.5, 1.2, 2.2, 1.8, 2.8])
+    if loss_function == 'Logloss':
+        # Keep this categorical-layout test independent of binary bias handling.
+        y = (y >= 2.0).astype(int)
+    elif loss_function == 'MultiClass':
+        y = np.array([0, 2, 1, 2, 0, 2, 1, 2])
+
+    # contains categorical values unseen during training
+    X_test = np.array([
+        ['a', 'x', 1.5],
+        ['c', 'y', 2.5],
+        ['b', 'z', 3.5],
+        ['c', 'z', 4.5],
+    ], dtype=object)
+
+    if not with_float_features:
+        X = X[:, :2]
+        X_test = X_test[:, :2]
+        if feature_names is not None:
+            feature_names = feature_names[:2]
+
+    train_pool = Pool(X, y, cat_features=cat_features, feature_names=feature_names)
+    test_pool = Pool(X_test, cat_features=cat_features, feature_names=feature_names)
+
+    model_class = CatBoostRegressor if loss_function == 'RMSE' else CatBoostClassifier
+    model = model_class(
+        loss_function=loss_function,
+        iterations=5,
+        depth=3,
+        learning_rate=0.5,
+        one_hot_max_size=255,
+        verbose=False,
+        task_type=task_type,
+        boost_from_average=boost_from_average
+    )
+    model.fit(train_pool)
+
+    output_onnx_model_path = test_output_path(OUTPUT_ONNX_MODEL_PATH)
+    export_parameters = {
+        'onnx_domain': 'ai.catboost',
+        'onnx_model_version': 1,
+        'onnx_doc_string': 'test model with categorical features',
+        'onnx_graph_name': 'CatBoostModel_cat_features'
+    }
+    model.save_model(
+        output_onnx_model_path,
+        format="onnx",
+        pool=train_pool,
+        export_parameters=export_parameters
+    )
+
+    onnx_model = onnx.load(output_onnx_model_path)
+    onnx.checker.check_model(onnx_model)
+    assert onnx_model == convert_to_onnx_object(model, export_parameters=export_parameters, data=train_pool)
+
+    session = onnxruntime.InferenceSession(output_onnx_model_path, providers=['CPUExecutionProvider'])
+    input_names = [inp.name for inp in session.get_inputs()]
+    if with_feature_names:
+        cat_input_names = ['color', 'shape']
+    else:
+        cat_input_names = ['cat_feature_0', 'cat_feature_1']
+    assert ('num_features' in input_names) == with_float_features
+    assert set(input_names) <= {'num_features', *cat_input_names}
+    assert set(input_names) & set(cat_input_names)
+
+    imported_model = model_class().load_model(output_onnx_model_path, format='onnx')
+    for pool, data in [(train_pool, X), (test_pool, X_test)]:
+        feed = {'num_features': data[:, 2:3].astype(np.float32)} if with_float_features else {}
+        for cat_feature_idx, cat_input_name in zip(cat_features, cat_input_names):
+            if cat_input_name in input_names:
+                feed[cat_input_name] = data[:, cat_feature_idx:cat_feature_idx + 1].astype(str)
+
+        if loss_function == 'RMSE':
+            onnx_pred = session.run(['predictions'], feed)[0].flatten()
+            cb_pred = model.predict(pool)
+        else:
+            probabilities = session.run(['probabilities'], feed)[0]
+            onnx_pred = [[row[label] for label in model.classes_] for row in probabilities]
+            cb_pred = model.predict_proba(pool)
+        assert np.allclose(cb_pred, onnx_pred, atol=1e-4)
+
+        # Import follows the Concat input order and omits unused categorical features.
+        imported_data = np.column_stack([feed[name] for name in input_names])
+        imported_pool = Pool(imported_data, cat_features=imported_model.get_cat_feature_indices())
+        if loss_function == 'Logloss':
+            # The existing importer can retain two opposite class scores. Check
+            # the categorical splits through the margin; probabilities are fixed separately.
+            imported_raw = imported_model.predict(imported_pool, prediction_type='RawFormulaVal')
+            if imported_raw.ndim == 2:
+                assert imported_raw.shape[1] == 2
+                assert np.allclose(imported_raw[:, 0], -imported_raw[:, 1], atol=1e-4)
+                imported_raw = imported_raw[:, 1]
+            assert np.allclose(model.predict(pool, prediction_type='RawFormulaVal'), imported_raw, atol=1e-4)
+            assert np.array_equal(model.predict(pool).flatten(), imported_model.predict(imported_pool).flatten())
+            continue
+        if loss_function == 'RMSE':
+            imported_pred = imported_model.predict(imported_pool)
+        else:
+            imported_pred = imported_model.predict_proba(imported_pool)
+            assert np.array_equal(model.predict(pool).flatten(), imported_model.predict(imported_pool).flatten())
+        assert np.allclose(cb_pred, imported_pred, atol=1e-4)
+
+
+@pytest.mark.parametrize('feature_name', [
+    'num_features', 'trees_input', 'label', 'probability_tensor', 'probabilities', 'predictions',
+])
+def test_onnx_export_reserved_categorical_feature_name(feature_name):
+    train_pool = Pool([['a'], ['b'], ['a'], ['b']], [0, 1, 0, 1], cat_features=[0], feature_names=[feature_name])
+    model = CatBoostRegressor(iterations=2, depth=1, one_hot_max_size=10, verbose=False).fit(train_pool)
+    with pytest.raises(CatBoostError, match='is not unique'):
+        model.save_model(test_output_path(OUTPUT_ONNX_MODEL_PATH), format='onnx', pool=train_pool)
+
+
+@pytest.mark.parametrize('feature_name', ['category', 'features', 'all_features'])
+def test_onnx_export_single_categorical_input(feature_name):
+    onnx = pytest.importorskip('onnx')
+    onnxruntime = pytest.importorskip('onnxruntime')
+    from catboost.utils import convert_to_onnx_object
+
+    pool = Pool([['a'], ['b'], ['a'], ['b']], [0., 1., 0., 1.],
+                cat_features=[0], feature_names=[feature_name])
+    model = CatBoostRegressor(iterations=3, depth=1, one_hot_max_size=10, verbose=False).fit(pool)
+    proto = convert_to_onnx_object(model, data=pool)
+    onnx.checker.check_model(proto)
+    assert [value.name for value in proto.graph.input] == [feature_name]
+    concat = next(node for node in proto.graph.node if node.op_type == 'Concat')
+    assert list(concat.input) == [feature_name + '_encoded']
+    session = onnxruntime.InferenceSession(proto.SerializeToString(), providers=['CPUExecutionProvider'])
+    data = [['a'], ['b'], ['unseen']]
+    expected = model.predict(data)
+    assert np.allclose(session.run(['predictions'], {feature_name: np.array(data)})[0].ravel(), expected)
+    path = test_output_path(OUTPUT_ONNX_MODEL_PATH)
+    onnx.save(proto, path)
+    imported = CatBoostRegressor().load_model(path, format='onnx')
+    assert imported.feature_names_ == [feature_name]
+    assert np.allclose(imported.predict(data), expected)
+
+
+@pytest.mark.parametrize('modes', [('BRANCH_GT', 'BRANCH_EQ'), ('BRANCH_EQ', 'BRANCH_GT')])
+def test_onnx_import_conflicting_feature_types(modes):
+    onnx = pytest.importorskip('onnx')
+    tree = onnx.helper.make_node(
+        'TreeEnsembleRegressor', ['features'], ['predictions'], domain='ai.onnx.ml',
+        n_targets=1, post_transform='NONE',
+        nodes_treeids=[0] * 5, nodes_nodeids=list(range(5)), nodes_featureids=[0] * 5,
+        nodes_modes=list(modes) + ['LEAF'] * 3, nodes_values=[1., 1., 0., 0., 0.],
+        nodes_truenodeids=[2, 4, 0, 0, 0], nodes_falsenodeids=[1, 3, 0, 0, 0],
+        nodes_missing_value_tracks_true=[0] * 5, nodes_hitrates=[1.] * 5,
+        target_treeids=[0] * 3, target_nodeids=[2, 3, 4], target_ids=[0] * 3, target_weights=[1., 2., 3.],
+    )
+    graph = onnx.helper.make_graph(
+        [tree], 'conflicting_features',
+        [onnx.helper.make_tensor_value_info('features', onnx.TensorProto.FLOAT, [None, 1])],
+        [onnx.helper.make_tensor_value_info('predictions', onnx.TensorProto.FLOAT, [None, 1])],
+    )
+    proto = onnx.helper.make_model(graph, opset_imports=[onnx.helper.make_opsetid('ai.onnx.ml', 2)], ir_version=3)
+    onnx.checker.check_model(proto)
+    path = test_output_path(OUTPUT_ONNX_MODEL_PATH)
+    onnx.save(proto, path)
+    with pytest.raises(CatBoostError, match='both categorical and numerical splits'):
+        CatBoostRegressor().load_model(path, format='onnx')
+
+
+@pytest.mark.parametrize('mode', ['BRANCH_EQ', 'BRANCH_NEQ'])
+@pytest.mark.parametrize('value', [-2147483648, 42])
+def test_onnx_import_categorical_split_without_encoder(mode, value):
+    onnx = pytest.importorskip('onnx')
+    tree = onnx.helper.make_node(
+        'TreeEnsembleRegressor', ['features'], ['predictions'], domain='ai.onnx.ml',
+        n_targets=1, post_transform='NONE',
+        nodes_treeids=[0, 0, 0], nodes_nodeids=[0, 1, 2], nodes_featureids=[0, 0, 0],
+        nodes_modes=[mode, 'LEAF', 'LEAF'], nodes_values=[float(value), 0., 0.],
+        nodes_truenodeids=[2, 0, 0], nodes_falsenodeids=[1, 0, 0],
+        nodes_missing_value_tracks_true=[0, 0, 0], nodes_hitrates=[1., 1., 1.],
+        target_treeids=[0, 0], target_nodeids=[1, 2], target_ids=[0, 0], target_weights=[1., 2.],
+    )
+    graph = onnx.helper.make_graph(
+        [tree], 'integer_category',
+        [onnx.helper.make_tensor_value_info('features', onnx.TensorProto.FLOAT, [None, 1])],
+        [onnx.helper.make_tensor_value_info('predictions', onnx.TensorProto.FLOAT, [None, 1])],
+    )
+    proto = onnx.helper.make_model(graph, opset_imports=[onnx.helper.make_opsetid('ai.onnx.ml', 2)], ir_version=3)
+    onnx.checker.check_model(proto)
+    path = test_output_path(OUTPUT_ONNX_MODEL_PATH)
+    onnx.save(proto, path)
+    with pytest.raises(CatBoostError, match='must have a LabelEncoder input'):
+        CatBoostRegressor().load_model(path, format='onnx')
+
+
+def test_onnx_export_with_categorical_features_without_pool():
+    X = np.array([
+        ['a', 1.0],
+        ['b', 2.0],
+        ['a', 3.0],
+        ['b', 4.0],
+    ], dtype=object)
+    y = np.array([1.0, 2.0, 1.5, 2.5])
+    train_pool = Pool(X, y, cat_features=[0])
+
+    model = CatBoostRegressor(iterations=5, depth=2, one_hot_max_size=255, verbose=False, task_type='CPU')
+    model.fit(train_pool)
+
+    with pytest.raises(CatBoostError):
+        model.save_model(test_output_path(OUTPUT_ONNX_MODEL_PATH), format="onnx")
+
+
+def test_onnx_import_with_only_categorical_features():
+    # Use categorical-only features because ONNX export reorders features
+    # (float features first, then categorical), which changes the expected
+    # feature layout for mixed-feature models.
+    X = np.array([
+        ['a', 'x'],
+        ['b', 'y'],
+        ['a', 'y'],
+        ['b', 'x'],
+        ['a', 'x'],
+        ['b', 'y'],
+        ['a', 'y'],
+        ['b', 'x'],
+    ], dtype=object)
+    y = np.array([1.0, 2.0, 1.5, 2.5, 1.2, 2.2, 1.8, 2.8])
+
+    train_pool = Pool(X, y, cat_features=[0, 1])
+
+    model = CatBoostRegressor(
+        iterations=5,
+        depth=3,
+        learning_rate=0.5,
+        one_hot_max_size=255,
+        verbose=False,
+        task_type='CPU'
+    )
+    model.fit(train_pool)
+
+    cb_pred = model.predict(train_pool)
+
+    output_onnx_model_path = test_output_path(OUTPUT_ONNX_MODEL_PATH)
+    model.save_model(
+        output_onnx_model_path,
+        format="onnx",
+        pool=train_pool,
+        export_parameters={
+            'onnx_domain': 'ai.catboost',
+            'onnx_model_version': 1,
+            'onnx_doc_string': 'test model with categorical features',
+            'onnx_graph_name': 'CatBoostModel_cat_features'
+        }
+    )
+
+    loaded_model = CatBoostRegressor()
+    loaded_model.load_model(output_onnx_model_path, format='onnx')
+    loaded_pred = loaded_model.predict(train_pool)
+
+    assert np.allclose(cb_pred, loaded_pred, atol=1e-4)
 
 
 def test_onnx_export_lightgbm_import_catboost():
@@ -2109,6 +2422,25 @@ def test_custom_class_labels(loss_function, label_type, class_count, task_type):
         ]
 
 
+@pytest.mark.parametrize('class_labels', [[0, 1], [False, True], ['a', 'b'], [0, 1, 2], ['a', 'b', 'c']])
+@pytest.mark.parametrize('as_list', [False, True])
+def test_classifier_score_column_labels(class_labels, as_list):
+    data = np.repeat(np.arange(len(class_labels)), 3).reshape(-1, 1)
+    labels = np.repeat(class_labels, 3)
+    model = CatBoostClassifier(iterations=10, depth=2, learning_rate=1, verbose=False)
+    model.fit(data, labels.reshape(-1, 1))
+    assert np.array_equal(model.predict(data).reshape(-1), labels)
+
+    test_labels = labels.copy()
+    test_labels[0] = class_labels[1]
+    expected_score = (len(labels) - 1) / len(labels)
+    assert model.score(data, test_labels) == pytest.approx(expected_score)
+    column_labels = test_labels.reshape(-1, 1)
+    if as_list:
+        column_labels = column_labels.tolist()
+    assert model.score(data, column_labels) == pytest.approx(expected_score)
+
+
 def test_multiclass_custom_class_labels_from_files(task_type):
     labels = ['a', 'b', 'c', 'd']
 
@@ -2340,6 +2672,31 @@ def test_group_weight(task_type):
     model.fit(train_data, train_target, group_id=train_query_id, group_weight=train_query_weight)
     pred2 = model.predict(test_data)
     assert _check_data(pred1, pred2)
+
+
+def test_ranker_score_with_pool_group_weight():
+    train_pool = Pool(QUERYWISE_TRAIN_FILE, column_description=QUERYWISE_CD_FILE_WITH_GROUP_WEIGHT)
+    test_pool = Pool(QUERYWISE_TEST_FILE, column_description=QUERYWISE_CD_FILE_WITH_GROUP_WEIGHT)
+    model = CatBoostRanker(loss_function='YetiRank', iterations=10, thread_count=4)
+    model.fit(train_pool)
+
+    df = pd.read_csv(QUERYWISE_TEST_FILE, delimiter='\t', header=None)
+    test_query_weight = df.loc[:, 0].values
+    test_query_id = df.loc[:, 1]
+    test_target = df.loc[:, 2]
+    test_data = df.drop([0, 1, 2, 3, 4], axis=1).astype(np.float32)
+
+    assert np.allclose(test_pool.get_group_weight(), test_query_weight)
+
+    weighted_score = model.score(test_data, test_target, group_id=test_query_id, group_weight=test_query_weight)
+    unweighted_score = model.score(test_data, test_target, group_id=test_query_id)
+    assert not np.isclose(weighted_score, unweighted_score)
+    assert np.isclose(model.score(test_pool), weighted_score)
+
+
+def test_pool_get_group_weight_without_group_weight():
+    pool = Pool(QUERYWISE_TRAIN_FILE, column_description=QUERYWISE_CD_FILE)
+    assert pool.get_group_weight() == [1.0] * pool.num_row()
 
 
 def test_zero_baseline(task_type):
@@ -2977,7 +3334,7 @@ def test_generated_regression_losses_with_default_params():
             'MAE': metrics.MAE(), 'MAPE': metrics.MAPE(), 'Poisson': metrics.Poisson(),
             'Quantile:alpha=0.5': metrics.Quantile(), 'RMSE': metrics.RMSE(),
             'RMSEWithUncertainty': metrics.RMSEWithUncertainty(), 'LogLinQuantile': metrics.LogLinQuantile(),
-            # BUG: Expectile incorrectly expects alpha in catboost.core.Catboost({'loss_function': 'Expectile'})
+            # BUG: Expectile incorrectly expects alpha in catboost.Catboost({'loss_function': 'Expectile'})
             # 'Expectile': metrics.Expectile()
         }
     )
@@ -4489,10 +4846,10 @@ def test_shap_feature_importance_with_user_metrics_and_no_target(task_type):
 
     model_path = test_output_path('model.json')
     model.save_model(model_path, format='json')
-    json_model = json.load(open(model_path))
+    json_model = json.load(open(model_path, encoding='utf-8'))
     for tree in json_model['oblivious_trees']:
         del tree['leaf_weights']
-    json.dump(json_model, open(model_path, 'wt'))
+    json.dump(json_model, open(model_path, 'wt', encoding='utf-8'))
     model = model.load_model(model_path, format='json')
     model.get_feature_importance(type=EFstrType.ShapValues, data=test_pool)
 
@@ -8038,7 +8395,7 @@ def test_compute_options():
     )
 
     options_file_name = test_output_path('options.json')
-    with open(options_file_name, 'w') as f:
+    with open(options_file_name, 'w', encoding='utf-8') as f:
         json.dump(options, f, indent=4, sort_keys=True)
 
     return local_canonical_file(options_file_name)
@@ -8140,7 +8497,7 @@ def test_prediction_plot():
     model.fit(X, y, silent=True)
 
     res, _ = model.plot_predictions(data=X[:2, ], features_to_change=[0, 1], plot=False)
-    json.dump(res, open(preds_path, 'w'))
+    json.dump(res, open(preds_path, 'w', encoding='utf-8'))
     return local_canonical_file(preds_path)
 
 
@@ -8151,11 +8508,11 @@ def test_binclass_with_nontrivial_classes():
     X = [[1, 2, 3], [4, 5, 6], [7, 8, 9]]
     y = [1, 2, 1]
     model.fit(X, y)
-    json_log = json.load(open(remove_time_from_json(catboost_training_path)))
+    json_log = json.load(open(remove_time_from_json(catboost_training_path), encoding='utf-8'))
     json_log['iterations'] = [
         dict({'iteration': row['iteration'], 'learn': [np.round(row['learn'][0], decimals=4)]})
         for row in json_log['iterations']]
-    json.dump(json_log, open(catboost_training_path, 'w'))
+    json.dump(json_log, open(catboost_training_path, 'w', encoding='utf-8'))
     return local_canonical_file(catboost_training_path)
 
 
@@ -8478,12 +8835,12 @@ class TestModelWithoutParams(object):
         model = CatBoost(dict(iterations=16, loss_function=loss))
         model.fit(train_pool, verbose=True)
         model.save_model(model_json, format='json')
-        data = json.load(open(model_json))
+        data = json.load(open(model_json, encoding='utf-8'))
         if cut == 'cut-info':
             data.pop('model_info')
         if cut == 'cut-params':
             data['model_info'].pop('params')
-        json.dump(data, open(model_json, 'wt'))
+        json.dump(data, open(model_json, 'wt', encoding='utf-8'))
         model.load_model(model_json, format='json')
         return model, train_pool, test_pool
 
@@ -8552,7 +8909,7 @@ def test_get_all_params():
     assert all(model.predict(pool) == model2.predict(pool))
 
     options_file = test_output_path('options.json')
-    with open(options_file, 'w') as f:
+    with open(options_file, 'w', encoding='utf-8') as f:
         json.dump(options, f, indent=4, sort_keys=True)
 
     return local_canonical_file(options_file)
@@ -9188,6 +9545,44 @@ def test_fit_on_scipy_sparse_spmatrix(features_dtype, features_density):
     preds_path = test_output_path(PREDS_TXT_PATH)
     np.savetxt(preds_path, np.array(preds))
     return local_canonical_file(preds_path)
+
+
+@pytest.mark.skipif(not hasattr(scipy.sparse, 'sparray'), reason='SciPy sparse arrays are unavailable')
+@pytest.mark.parametrize('array_format', ['bsr', 'coo', 'csc', 'csr', 'dok', 'lil'])
+def test_scipy_sparse_array_input(array_format):
+    features = [[0, 2], [1, 0], [0, 3], [4, 0]]
+    labels = [0, 1, 0, 1]
+    matrix = getattr(scipy.sparse, array_format + '_matrix')(features)
+    array = getattr(scipy.sparse, array_format + '_array')(features)
+    params = dict(iterations=3, thread_count=1, verbose=False, allow_writing_files=False)
+    reference = CatBoostClassifier(**params).fit(matrix, labels, eval_set=(matrix, labels))
+    model = CatBoostClassifier(**params).fit(array, labels, eval_set=(array, labels))
+
+    assert model.get_evals_result() == reference.get_evals_result()
+    expected = reference.predict_proba(matrix)
+    np.testing.assert_array_equal(model.predict_proba(array), expected)
+    np.testing.assert_array_equal(model.predict_proba(Pool(array)), expected)
+
+
+@pytest.mark.skipif(not hasattr(scipy.sparse, 'sparray'), reason='SciPy sparse arrays are unavailable')
+def test_scipy_sparse_array_csr_unsupported_indices_type():
+    array = scipy.sparse.csr_array([[0, 2], [1, 0]])
+    array.indices = array.indices.astype(np.int64)
+    array.indptr = array.indptr.astype(np.int64)
+    with pytest.raises(AssertionError, match='Type of indices in CSR sparse arrays must be int32'):
+        Pool(array)
+
+
+@pytest.mark.skipif(not hasattr(scipy.sparse, 'sparray'), reason='SciPy sparse arrays are unavailable')
+def test_scipy_sparse_array_unsupported_dia():
+    with pytest.raises(CatBoostError, match='Invalid data type'):
+        Pool(scipy.sparse.dia_array([[0, 2], [1, 0]]))
+
+
+def test_scipy_sparse_array_invalid_dimension():
+    pytest.importorskip('scipy', minversion='1.14')
+    with pytest.raises(CatBoostError, match='two-dimensional'):
+        Pool(scipy.sparse.csr_array([0, 1]))
 
 
 # pandas has NaN value indicating missing values by default,
@@ -9899,9 +10294,9 @@ def test_shap_assert():
     model = train(pool, {'iterations': 1, 'task_type': 'CPU', 'devices': '0'})
     model.save_model(model_path, format='json')
 
-    json_model = json.load(open(model_path))
+    json_model = json.load(open(model_path, encoding='utf-8'))
     json_model['scale_and_bias'] = [1, [1]]
-    json.dump(json_model, open(model_path, 'w'))
+    json.dump(json_model, open(model_path, 'w', encoding='utf-8'))
     model = CatBoost().load_model(model_path, format='json')
     shap_values = model.get_feature_importance(type='ShapValues', data=pool)
     predictions = model.predict(pool)
@@ -9918,7 +10313,7 @@ def test_shap_assert():
         'float_features': [{'borders': [0.5], 'feature_index': 0, 'flat_feature_index': 0, 'has_nans': False, 'nan_value_treatment': 'AsIs'}]
     }
 
-    json.dump(json_model, open(model_path, 'w'))
+    json.dump(json_model, open(model_path, 'w', encoding='utf-8'))
     model = CatBoost().load_model(model_path, format='json')
     model.get_feature_importance(type='ShapValues', data=pool)
 
@@ -10234,6 +10629,30 @@ def test_feature_tags_interface():
         Pool(data, feature_tags={"features": [4, 5]})
     with pytest.raises(CatBoostError):
         Pool(data, feature_tags={"tag2": {"features": ["num_3", "num_4"]}})
+
+
+def test_feature_tags_not_modified_by_pool():
+    data = np.random.RandomState(0).rand(200, 8)
+    label = np.arange(200) % 2
+    tags = {
+        "tag1": {"features": np.array([0, 1]), "cost": "3"},
+        "tag2": {"features": ["f_2", "f_3"]},
+    }
+    expected = deepcopy(tags)
+    pool1 = Pool(data, label=label, feature_names=["f_%d" % i for i in range(8)], feature_tags=tags)
+    assert tags.keys() == expected.keys()
+    assert np.array_equal(tags["tag1"]["features"], expected["tag1"]["features"])
+    assert tags["tag1"]["cost"] == "3"
+    assert tags["tag2"] == {"features": ["f_2", "f_3"]}
+
+    # the same dict can be reused with a different feature order
+    reversed_names = ["f_%d" % i for i in reversed(range(8))]
+    pool2 = Pool(data, label=label, feature_names=reversed_names, feature_tags=tags)
+    model = CatBoostClassifier(iterations=5, ignored_features=["#tag2"], verbose=False)
+    model.fit(pool1)
+    assert np.array_equal(np.where(model.feature_importances_ == 0)[0], [2, 3])
+    model.fit(pool2)
+    assert np.array_equal(np.where(model.feature_importances_ == 0)[0], [4, 5])
 
 
 def test_first_feature_use_penalties_work():
@@ -11045,7 +11464,7 @@ def test_select_features_by_multi_feature_tags(task_type, train_final_model, alg
     )
 
     summary_file_name = test_output_path('summary.json')
-    with open(summary_file_name, 'w') as f:
+    with open(summary_file_name, 'w', encoding='utf-8') as f:
         json.dump(summary, f, indent=4, sort_keys=True)
 
     return local_canonical_file(summary_file_name, diff_tool=get_limited_precision_json_diff_tool(1.e-6))
@@ -11186,6 +11605,188 @@ def test_pandas_integer_array():
     y = list(range(10))
     cb = CatBoostRegressor(iterations=1)
     cb.fit(X, y)
+
+
+_PANDAS_VERSION = tuple(map(int, re.findall(r'\d+', pd.__version__)[:2]))
+
+_PANDAS_NULLABLE_INT_DTYPES = ['Int8', 'Int16', 'Int32', 'Int64', 'UInt8', 'UInt16', 'UInt32', 'UInt64']
+# nullable floating point extension dtypes are available only since pandas 1.2.0
+_PANDAS_NULLABLE_FLOAT_DTYPES = ['Float32', 'Float64'] if _PANDAS_VERSION >= (1, 2) else []
+_PANDAS_NULLABLE_NUMERIC_DTYPES = _PANDAS_NULLABLE_INT_DTYPES + _PANDAS_NULLABLE_FLOAT_DTYPES + ['boolean']
+
+requires_pandas_nullable_types = pytest.mark.skipif(
+    _PANDAS_VERSION < (1, 0),
+    reason='pandas nullable types and pandas.NA are available only since pandas 1.0.0'
+)
+
+
+def _nullable_numeric_series_values(dtype):
+    if dtype == 'boolean':
+        return [True, False, pd.NA, True, False, True, False, pd.NA]
+    return [1, 2, pd.NA, 4, 5, 6, 7, pd.NA]
+
+
+def _expected_numeric_feature_values(dtype):
+    if dtype == 'boolean':
+        return [1.0, 0.0, np.nan, 1.0, 0.0, 1.0, 0.0, np.nan]
+    return [1.0, 2.0, np.nan, 4.0, 5.0, 6.0, 7.0, np.nan]
+
+
+def _check_single_feature_values(features, expected):
+    assert features.shape == (len(expected), 1)
+    for got, want in zip(features[:, 0], expected):
+        if np.isnan(want):
+            assert np.isnan(got)
+        else:
+            assert got == want
+
+
+@requires_pandas_nullable_types
+@pytest.mark.parametrize('dtype', _PANDAS_NULLABLE_NUMERIC_DTYPES)
+def test_pandas_nullable_numeric_feature(dtype):
+    df = pd.DataFrame({'f': pd.Series(_nullable_numeric_series_values(dtype), dtype=dtype)})
+    pool = Pool(df)
+    _check_single_feature_values(pool.get_features(), _expected_numeric_feature_values(dtype))
+
+    y = [0, 1, 0, 1, 0, 1, 0, 1]
+    model = CatBoostRegressor(iterations=2, verbose=0).fit(df, y)
+    assert model.predict(df).shape == (len(y),)
+
+
+@requires_pandas_nullable_types
+def test_pandas_nullable_features_equivalent_to_nan():
+    n_objects = 100
+    rng = np.random.RandomState(0)
+    values = rng.randint(0, 100, n_objects)
+    na_mask = rng.rand(n_objects) < 0.3
+
+    def maybe_na(value, is_na):
+        return pd.NA if is_na else value
+
+    df_nullable = pd.DataFrame({
+        'int': pd.Series([maybe_na(int(v), m) for v, m in zip(values, na_mask)], dtype='Int64'),
+        'float': pd.Series(
+            [maybe_na(float(v) + 0.5, m) for v, m in zip(values, na_mask)],
+            dtype='Float64' if _PANDAS_VERSION >= (1, 2) else 'float64'
+        ),
+        'bool': pd.Series([maybe_na(bool(v % 2), m) for v, m in zip(values, na_mask)], dtype='boolean'),
+    })
+    df_float = pd.DataFrame({
+        'int': [np.nan if m else float(v) for v, m in zip(values, na_mask)],
+        'float': [np.nan if m else float(v) + 0.5 for v, m in zip(values, na_mask)],
+        'bool': [np.nan if m else float(v % 2) for v, m in zip(values, na_mask)],
+    })
+    y = rng.rand(n_objects)
+
+    params = dict(iterations=10, verbose=0, random_seed=0)
+    pred_nullable = CatBoostRegressor(**params).fit(df_nullable, y).predict(df_nullable)
+    pred_float = CatBoostRegressor(**params).fit(df_float, y).predict(df_float)
+    np.testing.assert_allclose(pred_nullable, pred_float, rtol=1e-5, atol=1e-6)
+
+
+@requires_pandas_nullable_types
+def test_pandas_na_in_object_feature():
+    df = pd.DataFrame({'f': pd.Series([1.5, pd.NA, 3.5, 2.5], dtype=object)})
+    pool = Pool(df)
+    _check_single_feature_values(pool.get_features(), [1.5, np.nan, 3.5, 2.5])
+
+    CatBoostRegressor(iterations=2, verbose=0).fit(df, [0, 1, 0, 1])
+
+
+@requires_pandas_nullable_types
+def test_pandas_nat_in_object_feature_fails():
+    # pandas.NaT is designed for missing datetime data and is invalid in a numerical column
+    df = pd.DataFrame({'f': pd.Series([1.5, pd.NaT, 3.5, 2.5], dtype=object)})
+    with pytest.raises(CatBoostError):
+        Pool(df)
+
+
+@requires_pandas_nullable_types
+def test_pandas_na_in_list_data():
+    data = [[1.5], [pd.NA], [3.5], [2.5]]
+    pool = Pool(data)
+    _check_single_feature_values(pool.get_features(), [1.5, np.nan, 3.5, 2.5])
+
+    CatBoostRegressor(iterations=2, verbose=0).fit(data, [0, 1, 0, 1])
+
+
+@requires_pandas_nullable_types
+@pytest.mark.parametrize('dtype', _PANDAS_NULLABLE_NUMERIC_DTYPES)
+def test_pandas_nullable_series_data(dtype):
+    data = pd.Series(_nullable_numeric_series_values(dtype), dtype=dtype)
+    pool = Pool(data)
+    _check_single_feature_values(pool.get_features(), _expected_numeric_feature_values(dtype))
+
+
+@requires_pandas_nullable_types
+@pytest.mark.parametrize('dtype', _PANDAS_NULLABLE_NUMERIC_DTYPES)
+def test_pandas_nullable_label(dtype):
+    X = pd.DataFrame({'f': [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]})
+    if dtype == 'boolean':
+        y_values = [True, False, True, False, True, False]
+    else:
+        y_values = [1, 2, 3, 4, 5, 6]
+    y = pd.Series(y_values, dtype=dtype)
+
+    CatBoostClassifier(iterations=2, verbose=0).fit(X, y)
+    CatBoostRegressor(iterations=2, verbose=0).fit(X, y)
+
+
+@requires_pandas_nullable_types
+@pytest.mark.parametrize('dtype', _PANDAS_NULLABLE_NUMERIC_DTYPES)
+def test_pandas_nullable_label_with_na(dtype):
+    X = pd.DataFrame({'f': [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]})
+    if dtype == 'boolean':
+        y_values = [True, False, pd.NA, False, True, False]
+    else:
+        y_values = [1, 2, pd.NA, 4, 5, 6]
+    y = pd.Series(y_values, dtype=dtype)
+
+    # missing values are not allowed in labels, but the error must be a CatBoostError
+    with pytest.raises(CatBoostError):
+        CatBoostClassifier(iterations=2, verbose=0).fit(X, y)
+    with pytest.raises(CatBoostError):
+        CatBoostRegressor(iterations=2, verbose=0).fit(X, y)
+
+
+@requires_pandas_nullable_types
+@pytest.mark.parametrize('dtype', ['string', 'object'])
+def test_pandas_na_in_cat_feature(dtype):
+    df = pd.DataFrame({'f': pd.Series(['a', pd.NA, 'b', 'a'], dtype=dtype)})
+    with pytest.raises(TypeError):
+        Pool(df, cat_features=[0])
+
+
+@requires_pandas_nullable_types
+@pytest.mark.parametrize('dtype', ['string', 'object'])
+def test_pandas_na_in_text_feature(dtype):
+    df = pd.DataFrame({'f': pd.Series(['a', pd.NA, 'b', 'a'], dtype=dtype)})
+    with pytest.raises(CatBoostError, match='text_features'):
+        Pool(df, text_features=[0])
+
+
+@requires_pandas_nullable_types
+def test_pandas_nullable_int_as_cat_feature():
+    df_ok = pd.DataFrame({'f': pd.Series([1, 2, 3, 1], dtype='Int64')})
+    Pool(df_ok, cat_features=[0])
+
+    df_na = pd.DataFrame({'f': pd.Series([1, pd.NA, 3, 1], dtype='Int64')})
+    # pandas 2.x: to_numpy() gives an object array with pd.NA -> TypeError on conversion to int;
+    # pandas 3.x: to_numpy() gives a float64 array with NaN -> CatBoostError for float values
+    with pytest.raises((TypeError, CatBoostError)):
+        Pool(df_na, cat_features=[0])
+
+
+@requires_pandas_nullable_types
+def test_pandas_nullable_predict():
+    rng = np.random.RandomState(0)
+    X_train = pd.DataFrame({'f': rng.rand(20)})
+    y = rng.rand(20)
+    model = CatBoostRegressor(iterations=2, verbose=0).fit(X_train, y)
+
+    X_nullable = pd.DataFrame({'f': pd.Series([1, pd.NA, 3], dtype='Int64')})
+    X_float = pd.DataFrame({'f': [1.0, np.nan, 3.0]})
+    np.testing.assert_allclose(model.predict(X_nullable), model.predict(X_float))
 
 
 def test_pandas_categorical_with_categories_as_string_array():

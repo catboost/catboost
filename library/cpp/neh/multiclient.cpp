@@ -24,7 +24,8 @@ namespace {
         public:
             inline TRequestSupervisor(const TRequest& request, TMultiClient* mc) noexcept
                 : MC_(mc)
-                , Request_(request)
+                , Deadline_(request.Deadline)
+                , UserData_(request.UserData)
                 , Maked_(0)
                 , FinishOnMakeRequest_(0)
                 , Handled_(0)
@@ -33,7 +34,7 @@ namespace {
             }
 
             inline TInstant Deadline() const noexcept {
-                return Request_.Deadline;
+                return Deadline_;
             }
 
             //not thread safe (can be called at some time from TMultiClient::Request() and TRequestSupervisor::OnNotify())
@@ -57,7 +58,7 @@ namespace {
             }
 
             void FillEventUserData(TEvent& ev) noexcept {
-                ev.UserData = Request_.UserData;
+                ev.UserData = UserData_;
             }
 
             void ResetRequest() noexcept { //destroy keepaliving cross-ref TRequestSupervisor<->THandle
@@ -111,7 +112,8 @@ namespace {
 
         private:
             TIntrusivePtr<TMultiClient> MC_;
-            TRequest Request_;
+            TInstant Deadline_ = TInstant::Max();
+            void* UserData_ = nullptr;
             THandleRef H_;
             TAtomic Maked_;
             TAtomic FinishOnMakeRequest_;

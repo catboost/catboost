@@ -129,6 +129,7 @@ TStringBuf SubstrUTF8(const TStringBuf str Y_LIFETIME_BOUND, size_t pos, size_t 
     return TStringBuf(start, end - start);
 }
 
+template <StrictUTF8 strictMode>
 EUTF8Detect UTF8Detect(const char* s, size_t len) {
     const unsigned char* s0 = (const unsigned char*)s;
     const unsigned char* send = s0 + len;
@@ -137,7 +138,7 @@ EUTF8Detect UTF8Detect(const char* s, size_t len) {
     EUTF8Detect res = ASCII;
 
     while (s0 < send) {
-        RECODE_RESULT rr = SafeReadUTF8Char(rune, rune_len, s0, send);
+        RECODE_RESULT rr = SafeReadUTF8Char<strictMode>(rune, rune_len, s0, send);
 
         if (rr != RECODE_OK) {
             return NotUTF8;
@@ -152,6 +153,9 @@ EUTF8Detect UTF8Detect(const char* s, size_t len) {
 
     return res;
 }
+
+template EUTF8Detect UTF8Detect<StrictUTF8::No>(const char* s, size_t len);
+template EUTF8Detect UTF8Detect<StrictUTF8::Yes>(const char* s, size_t len);
 
 bool ToLowerUTF8Impl(const char* beg, size_t n, TString& newString) {
     return ConvertCaseUTF8Impl(ECaseConversion::ToLower, beg, n, newString);

@@ -5,7 +5,7 @@ Drop-in replacement for subprocess javac calls.  Connects to JavacDaemon
 over a Unix socket; starts the daemon lazily on first use and reuses it
 across build nodes in the same build session.
 
-Daemon selection is keyed by the JDK resource path (socket) and by the
+Daemon selection is keyed by the canonical JDK root path (socket) and by the
 SHA-256 of the embedded jar (cache dir).  Different JDK versions always
 use separate daemon instances.  Different users building with the same
 daemon version share one warm JVM safely (cache dir is content-addressed).
@@ -20,6 +20,9 @@ Usage from build scripts:
 Opt-in via environment variable (off by default):
     YA_JAVAC_DAEMON=1   enable daemon mode
     YA_JAVAC_DAEMON=0   use subprocess javac (default)
+
+Windows always uses subprocess compilation.  Distbuild does too, unless
+YA_JAVAC_DAEMON_ALLOW_DISTBUILD=1 is also set for dedicated daemon tests.
 """
 
 import hashlib
@@ -58,8 +61,16 @@ DAEMON_START_TIMEOUT = 10.0   # seconds to wait for daemon socket to appear
 
 
 def is_enabled() -> bool:
-    """Return True when daemon mode is requested via YA_JAVAC_DAEMON=1."""
-    return os.environ.get("YA_JAVAC_DAEMON", "0") == "1"
+    """Enable requested daemon mode, with an explicit opt-in for distbuild tests."""
+    # Distbuild workers set DISTBUILD_TASK_UID for every command they execute.
+    return (
+        os.environ.get("YA_JAVAC_DAEMON", "0") == "1"
+        and os.name != "nt"
+        and (
+            "DISTBUILD_TASK_UID" not in os.environ
+            or os.environ.get("YA_JAVAC_DAEMON_ALLOW_DISTBUILD", "0") == "1"
+        )
+    )
 
 
 def compile(javac_bin: str, args: list) -> int:
@@ -248,11 +259,12 @@ def _split_javac_launcher(args: list):
     return launcher, compile_args
 
 
-def compile_raw(javac_bin: str, args: list) -> tuple:
+def compile_raw(javac_bin: str, args: list, *, fallback_jvm_args=()) -> tuple:
     """
     Like compile() but returns (exit_code, stderr_bytes) without writing
     to stderr, so the caller can post-process the output.
-    Falls back to subprocess on any daemon failure.
+    Falls back to subprocess on any daemon failure. Startup tuning in
+    fallback_jvm_args must not affect daemon routing or reuse.
     """
     try:
         launcher_flags, compile_args = _split_javac_launcher(args)
@@ -264,10 +276,9 @@ def compile_raw(javac_bin: str, args: list) -> tuple:
         return _via_daemon(javac_bin, compile_args, semantic_jvm)
     except (_ResourceFlagFallback, _DeniedProcessorFallback) as e:
         sys.stderr.write(f"[javac-daemon] subprocess fallback: {e}\n")
-        return _via_subprocess(javac_bin, args)
     except Exception as e:
         sys.stderr.write(f"[javac-daemon] falling back to subprocess: {e}\n")
-        return _via_subprocess(javac_bin, args)
+    return _via_subprocess(javac_bin, [*fallback_jvm_args, *args])
 
 
 def compile_and_jar(
@@ -327,18 +338,25 @@ def compile_and_jar(
 
 
 def compile_kotlin(javac_bin: str, kotlin_compiler: str, kotlinc_args: list,
-                   jvm_launcher_flags: list = None) -> tuple:
+                   jvm_launcher_flags: list = None,
+                   subprocess_jvm_flags: list = None) -> tuple:
     """
     Run the Kotlin compiler in-process inside the daemon.
 
-    kotlin_compiler    — absolute path to kotlin-compiler(-embeddable).jar
-    kotlinc_args       — kotlinc compiler arguments (post-'-jar'):
-                         [-classpath cp] [-d out] [srcs...]
-    jvm_launcher_flags — the pre-'-jar' JVM launcher flags from the original
-                         ``java <flags> -jar kotlin-compiler.jar`` command line:
-                         -D props, --enable-native-access, --sun-misc-unsafe-
-                         memory-access, etc.  These configure the kotlinc JVM,
-                         not the compiler args.
+    kotlin_compiler      — absolute path to kotlin-compiler(-embeddable).jar
+    kotlinc_args         — kotlinc compiler arguments (post-'-jar'):
+                           [-classpath cp] [-d out] [srcs...]
+    jvm_launcher_flags   — the pre-'-jar' JVM launcher flags from the original
+                           ``java <flags> -jar kotlin-compiler.jar`` command line:
+                           -D props, --enable-native-access, --sun-misc-unsafe-
+                           memory-access, etc.  These configure the kotlinc JVM,
+                           not the compiler args.
+    subprocess_jvm_flags — JVM flags that apply ONLY when launching a standalone
+                           kotlinc subprocess (e.g. KOTLINC_COLD_C1 flags like
+                           -XX:TieredStopAtLevel=1, -XX:ReservedCodeCacheSize=512m,
+                           -Xss8m).  Not applied to the warm daemon; prepended
+                           before *jvm_launcher_flags* on subprocess fallback so
+                           explicit module flags still take precedence.
 
     Launcher flags are classified by _route:
       * -D props and other semantic launcher flags are folded into the daemon
@@ -350,18 +368,20 @@ def compile_kotlin(javac_bin: str, kotlin_compiler: str, kotlinc_args: list,
       * a resource launcher flag (-Xss/-Xmx/-XX:) forces a subprocess fallback.
 
     Returns (exit_code, stderr_bytes).
-    Falls back to a subprocess ``java <flags> -jar kotlin_compiler`` call when
-    the daemon is unavailable or returns RC_NO_KOTLIN_SLOT (99).
+    Falls back to a subprocess ``java <subprocess flags> <flags> -jar kotlin_compiler``
+    call when the daemon is unavailable or returns RC_NO_KOTLIN_SLOT (99).
     """
     _RC_NO_KOTLIN_SLOT = 99
     jvm_launcher_flags = jvm_launcher_flags or []
+    subprocess_jvm_flags = subprocess_jvm_flags or []
 
     try:
         semantic_jvm = _route(jvm_launcher_flags)
     except _ResourceFlagFallback as e:
         sys.stderr.write(f"[javac-daemon] compile_kotlin subprocess fallback: {e}\n")
         return _fallback_compile_kotlin(
-            javac_bin, kotlin_compiler, kotlinc_args, jvm_launcher_flags)
+            javac_bin, kotlin_compiler, kotlinc_args, jvm_launcher_flags,
+            subprocess_jvm_flags=subprocess_jvm_flags)
 
     # "-D" props must also reach the daemon so it applies them via
     # System.setProperty before invoking kotlinc.  Forward them on the wire (the
@@ -375,23 +395,28 @@ def compile_kotlin(javac_bin: str, kotlin_compiler: str, kotlinc_args: list,
         rc, stderr = _via_daemon(javac_bin, daemon_args, semantic_jvm)
         if rc == _RC_NO_KOTLIN_SLOT:
             return _fallback_compile_kotlin(
-                javac_bin, kotlin_compiler, kotlinc_args, jvm_launcher_flags)
+                javac_bin, kotlin_compiler, kotlinc_args, jvm_launcher_flags,
+                subprocess_jvm_flags=subprocess_jvm_flags)
         return rc, stderr
     except Exception as e:
         sys.stderr.write(f"[javac-daemon] compile_kotlin falling back to subprocess: {e}\n")
         return _fallback_compile_kotlin(
-            javac_bin, kotlin_compiler, kotlinc_args, jvm_launcher_flags)
+            javac_bin, kotlin_compiler, kotlinc_args, jvm_launcher_flags,
+            subprocess_jvm_flags=subprocess_jvm_flags)
 
 
 def _fallback_compile_kotlin(javac_bin: str, kotlin_compiler: str, kotlinc_args: list,
-                             jvm_launcher_flags: list = None) -> tuple:
+                             jvm_launcher_flags: list = None,
+                             subprocess_jvm_flags: list = None) -> tuple:
     """Subprocess fallback for compile_kotlin.
 
-    Reconstructs the original launch: java <launcher flags> -jar kc.jar <args>.
+    Reconstructs the subprocess launch:
+    java <subprocess flags> <launcher flags> -jar kc.jar <args>.
     """
     java_bin = os.path.join(_jdk_root(javac_bin), "bin", "java")
     jvm_launcher_flags = jvm_launcher_flags or []
-    cmd = [java_bin] + jvm_launcher_flags + ["-jar", kotlin_compiler] + kotlinc_args
+    subprocess_jvm_flags = subprocess_jvm_flags or []
+    cmd = [java_bin] + subprocess_jvm_flags + jvm_launcher_flags + ["-jar", kotlin_compiler] + kotlinc_args
     p = subprocess.Popen(cmd, stderr=subprocess.PIPE)
     _, err = p.communicate()
     return p.returncode, err
@@ -659,13 +684,15 @@ def _jdk_major_version(javac_bin: str) -> int:
 
 def _resource_id(javac_bin: str) -> str:
     """
-    Stable per-JDK identifier.
+    Stable per-JDK identifier, independent of the resource directory layout.
 
-    In ya build, JDK_RESOURCE / EXTERNAL_JAVA_JDK_RESOURCE resolve to paths
-    like /…/.ya/tools/v4/<resource_id>/, so basename gives a unique value
-    that changes whenever the JDK toolchain is updated.
+    Python runner uses .../tools/v4/<resource_id>/bin/javac, while Larry uses
+    .../fetcher/<resource_id>/content/bin/javac. Hash the full canonical root
+    so roots with the same basename never share a daemon. Keep the identifier
+    short enough for the macOS Unix socket path limit.
     """
-    return os.path.basename(_jdk_root(javac_bin))
+    root = os.path.realpath(_jdk_root(javac_bin))
+    return hashlib.sha256(os.fsencode(root)).hexdigest()[:16]
 
 
 def _socket_path(javac_bin: str, semantic_jvm: list = None) -> str:

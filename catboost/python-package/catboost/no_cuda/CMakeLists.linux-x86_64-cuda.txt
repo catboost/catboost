@@ -46,7 +46,7 @@ target_link_libraries(_catboost_no_cuda PUBLIC
   contrib-libs-linux-headers
   contrib-libs-cxxsupp
   yutil
-  build-cow-on
+  build-cow-off
   Python3::Module
   libs-gpu_config-force_no_cuda
   catboost-libs-carry_model
@@ -77,6 +77,7 @@ target_link_libraries(_catboost_no_cuda PUBLIC
   cpp-json-writer
   cpp-text_processing-tokenizer
   cpp-text_processing-app_helpers
+  tools-cython-deps
 )
 
 target_allocator(_catboost_no_cuda

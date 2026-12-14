@@ -2,14 +2,16 @@
 
 #include <util/generic/hash_set.h>
 
-THashSet<TStringBuf> IModelsArchiveReader::FilterByPrefix(TStringBuf prefix, TStringBuf suffix) const {
-    THashSet<TStringBuf> result;
-    const size_t count = Count();
-    for (size_t ind = 0; ind < count; ++ind) {
-        TString path = KeyByIndex(ind);
-        if (path.StartsWith(prefix) && path.EndsWith(suffix)) {
-            result.insert(std::move(path));
+namespace NModelsArchive {
+    THashSet<TString> FilterKeys(const IModelsArchiveReader& reader, TStringBuf prefix, TStringBuf suffix) {
+        THashSet<TString> result;
+        const size_t count = reader.Count();
+        for (size_t ind = 0; ind < count; ++ind) {
+            TString path = reader.KeyByIndex(ind);
+            if (path.StartsWith(prefix) && path.EndsWith(suffix)) {
+                result.insert(std::move(path));
+            }
         }
+        return result;
     }
-    return result;
-}
+} //namespace NModelsArchive

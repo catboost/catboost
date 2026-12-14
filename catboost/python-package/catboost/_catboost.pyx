@@ -3,6 +3,33 @@
 # cython: wraparound=False, boundscheck=False, initializedcheck=False
 # cython: language_level=2
 
+cimport cython
+from cpython cimport PyList_GET_ITEM, PyTuple_GET_ITEM, PyFloat_AsDouble
+from cython.operator cimport dereference, preincrement
+from cpython.pycapsule cimport PyCapsule_GetPointer, PyCapsule_IsValid
+from cpython cimport bool as py_bool
+
+from libc.math cimport isnan, modf
+from libc.stdint cimport uint32_t, uint64_t, uintptr_t
+from libc.string cimport memcpy
+from libcpp cimport bool as bool_t
+from libcpp cimport nullptr
+from libcpp.map cimport map as cmap
+from libcpp.vector cimport vector
+from libcpp.pair cimport pair
+from libcpp.utility cimport move
+from cpython.ref cimport PyObject
+
+from util.generic.array_ref cimport TArrayRef, TConstArrayRef
+from util.generic.hash cimport THashMap
+from util.generic.hash_set cimport THashSet
+from util.generic.maybe cimport TMaybe
+from util.generic.ptr cimport TAtomicSharedPtr, THolder, TIntrusivePtr, MakeHolder
+from util.generic.string cimport TString, TStringBuf
+from util.generic.vector cimport TVector
+from util.system.types cimport ui8, ui16, ui32, ui64, i32, i64
+from util.string.cast cimport StrToD, TryFromString, ToString
+
 from catboost.base_defs cimport *
 from catboost.libs.model.cython cimport *
 
@@ -50,35 +77,21 @@ except ImportError:
     _polars_version = (0, 0)
 
 _polars_is_series_of_list_to_numpy_correct = _polars_version >= (1, 9)
+cdef bool_t _polars_categorical_dtype_has_categories_to_series = _polars_version >= (1, 39)
+cdef bool_t _polars_are_categories_global = _polars_version >= (2, 0)
+
+# pandas.NA singleton is available only since pandas 1.0.0
+_pandas_NA = getattr(pd, 'NA', None)
+
+# names of pandas nullable extension dtypes for numeric and boolean data
+_pandas_nullable_numeric_dtype_names = frozenset([
+    'Int8', 'Int16', 'Int32', 'Int64',
+    'UInt8', 'UInt16', 'UInt32', 'UInt64',
+    'Float32', 'Float64',
+    'boolean'
+])
 
 np.import_array()
-
-cimport cython
-from cpython cimport PyList_GET_ITEM, PyTuple_GET_ITEM, PyFloat_AsDouble
-from cython.operator cimport dereference, preincrement
-from cpython.pycapsule cimport PyCapsule_GetPointer, PyCapsule_IsValid
-from cpython cimport bool as py_bool
-
-from libc.math cimport isnan, modf
-from libc.stdint cimport uint32_t, uint64_t, uintptr_t
-from libc.string cimport memcpy
-from libcpp cimport bool as bool_t
-from libcpp cimport nullptr
-from libcpp.map cimport map as cmap
-from libcpp.vector cimport vector
-from libcpp.pair cimport pair
-from libcpp.utility cimport move
-from cpython.ref cimport PyObject
-
-from util.generic.array_ref cimport TArrayRef, TConstArrayRef
-from util.generic.hash cimport THashMap
-from util.generic.hash_set cimport THashSet
-from util.generic.maybe cimport TMaybe
-from util.generic.ptr cimport TAtomicSharedPtr, THolder, TIntrusivePtr, MakeHolder
-from util.generic.string cimport TString, TStringBuf
-from util.generic.vector cimport TVector
-from util.system.types cimport ui8, ui16, ui32, ui64, i32, i64
-from util.string.cast cimport StrToD, TryFromString, ToString
 
 
 include "_util.pxi"
@@ -588,7 +601,8 @@ cdef extern from "catboost/libs/model/model_export/model_exporter.h" namespace "
 
     cdef TString ConvertTreeToOnnxProto(
         const TFullModel& model,
-        const TString& userParametersJson) except +ProcessException nogil
+        const TString& userParametersJson,
+        const THashMap[ui32, TString]* catFeaturesHashToString) except +ProcessException nogil
 
 cdef extern from "catboost/libs/model/utils.h":
     cdef TJsonValue GetPlainJsonWithAllOptions(const TFullModel& model) except +ProcessException nogil
@@ -1284,6 +1298,8 @@ cdef inline float _FloatOrNan(object obj) except *:
     cdef type obj_type = type(obj)
     if obj is None:
         return _FLOAT_NAN
+    elif obj is _pandas_NA:
+        return _FLOAT_NAN
     elif obj_type is float:
         return <float>obj
     elif obj_type is str or obj_type is unicode or obj_type is bytes or obj_type is _npbytes_ or obj_type is _npunicode_ or isinstance(obj, string_types + (_npbytes_, _npunicode_)):
@@ -1918,7 +1934,7 @@ cdef TCustomMetricDescriptor _BuildCustomMetricDescriptor(object metricObject) e
     descriptor.GetFinalErrorFunc = &_MetricGetFinalError
     return descriptor
 
-cdef TCustomCallbackDescriptor _BuildCustomCallbackDescritor(object callbackObject) except *:
+cdef TCustomCallbackDescriptor _BuildCustomCallbackDescriptor(object callbackObject) except *:
     cdef TCustomCallbackDescriptor descriptor
     descriptor.CustomData = <void*>callbackObject
     descriptor.AfterIterationFunc = &_CallbackAfterIteration
@@ -2067,7 +2083,7 @@ cdef class _PreprocessParams:
                     "Custom eval metric should not be inherited from MultiTargetCustomMetric for single-target objective"
 
         if params_to_json.get("callbacks") == "PythonUserDefinedPerObject":
-            self.customCallbackDescriptor = _BuildCustomCallbackDescritor(params["callbacks"])
+            self.customCallbackDescriptor = _BuildCustomCallbackDescriptor(params["callbacks"])
 
         dumps_params = dumps(params_to_json, cls=_NumpyAwareEncoder)
 
@@ -2971,6 +2987,17 @@ cdef object _set_features_order_data_pd_data_frame_sparse_column(
     return new_data_holders
 
 
+cdef _get_cat_value_as_bytes_string(ui32 flat_feature_idx, object cat_value, TString* result):
+    try:
+        get_id_object_bytes_string_representation(cat_value, result)
+    except CatBoostError:
+        raise CatBoostError(
+            'Invalid type for cat_feature category for [feature_idx={}]={} :'
+            ' cat_features must be integer or string, real number values and NaN values'
+            ' should be converted to string.'.format(flat_feature_idx, cat_value)
+        )
+
+
 cdef _set_hashed_cat_values(
     ui32 flat_feature_idx,
     const categories_codes_dtype[:] categories_codes,
@@ -2999,6 +3026,11 @@ def _set_features_order_data_frame_categorical_column(
     ui32 flat_feature_idx,
     object categories, # pandas.Index or polars.Series or list[str]
     const categories_codes_dtype[:] categories_codes,
+
+    # if 'uniq_categories_codes' is non-empty then it specifies indices of a subset of 'categories' from global polars registry
+    # present in this column
+    # if this array is empty use all values in 'categories'
+    const categories_codes_dtype[:] uniq_categories_codes,
     Py_FeaturesOrderBuilderVisitor py_builder_visitor
 ):
     cdef IRawFeaturesOrderDataVisitor* builder_visitor
@@ -3021,20 +3053,20 @@ def _set_features_order_data_frame_categorical_column(
     # TODO(akhropov): make yresize accessible in Cython
     categories_as_hashed_cat_values.resize(categories_size)
     categories_as_hashed_cat_values_ref = <TArrayRef[ui32]>categories_as_hashed_cat_values
-    for category_idx in xrange(categories_size):
-        try:
-            get_id_object_bytes_string_representation(categories[category_idx], &factor_string)
-        except CatBoostError:
-            raise CatBoostError(
-                'Invalid type for cat_feature category for [feature_idx={}]={} :'
-                ' cat_features must be integer or string, real number values and NaN values'
-                ' should be converted to string.'.format(flat_feature_idx, categories[category_idx])
+    if len(uniq_categories_codes) > 0:
+        for category_idx in uniq_categories_codes:
+            _get_cat_value_as_bytes_string(flat_feature_idx, categories[category_idx], &factor_string)
+            categories_as_hashed_cat_values_ref[category_idx]  = builder_visitor[0].GetCatFeatureValue(
+                flat_feature_idx,
+                factor_string
             )
-
-        categories_as_hashed_cat_values_ref[category_idx]  = builder_visitor[0].GetCatFeatureValue(
-            flat_feature_idx,
-            factor_string
-        )
+    else:
+        for category_idx in xrange(categories_size):
+            _get_cat_value_as_bytes_string(flat_feature_idx, categories[category_idx], &factor_string)
+            categories_as_hashed_cat_values_ref[category_idx]  = builder_visitor[0].GetCatFeatureValue(
+                flat_feature_idx,
+                factor_string
+            )
 
     # TODO(akhropov): make yresize accessible in Cython
     hashed_cat_values.resize(doc_count)
@@ -3162,23 +3194,26 @@ cdef object _set_features_order_data_pd_data_frame(
                 flat_feature_idx,
                 column_data.values.categories,
                 column_data.values.codes,
+                np.empty(0, dtype=column_data.values.codes.dtype),
                 py_builder_visitor
             )
         else:
-            column_values = column_data.to_numpy()
             if is_cat_feature_mask[flat_feature_idx]:
+                column_values = column_data.to_numpy()
                 _set_features_order_data_frame_generic_categorical_column(
                     flat_feature_idx,
                     column_values,
                     builder_visitor
                 )
             elif is_text_feature_mask[flat_feature_idx]:
+                column_values = column_data.to_numpy()
                 _set_features_order_data_frame_generic_text_column(
                     flat_feature_idx,
                     column_values,
                     builder_visitor
                 )
             elif is_embedding_feature_mask[flat_feature_idx]:
+                column_values = column_data.to_numpy()
                 create_embedding_factor_data(
                     flat_feature_idx,
                     column_values,
@@ -3186,6 +3221,12 @@ cdef object _set_features_order_data_pd_data_frame(
                     new_data_holders
                 )
             else:
+                if column_data.dtype.name in _pandas_nullable_numeric_dtype_names:
+                    # pandas nullable numeric/boolean extension dtypes:
+                    # missing values (pandas.NA) are converted to NaN in a vectorized way
+                    column_values = column_data.to_numpy(dtype=np.float32, na_value=np.nan)
+                else:
+                    column_values = column_data.to_numpy()
                 new_data_holders += create_num_factor_data(
                     flat_feature_idx,
                     column_values,
@@ -3287,19 +3328,34 @@ cdef _set_features_order_data_polars_categorical_column(
     dtype = column_data.dtype
     if dtype == pl.Categorical:
         def process():
+            if _polars_categorical_dtype_has_categories_to_series:
+                categories = dtype.categories.to_series()
+            else:
+                categories = column_data.cat.get_categories()
+
+            categories_codes = column_data.to_physical()
+            if _polars_are_categories_global:
+                uniq_categories_codes = categories_codes.unique().to_numpy()
+            else:
+                uniq_categories_codes = np.empty(0, dtype=categories_codes.to_numpy().dtype)
+
             _set_features_order_data_frame_categorical_column(
                 flat_feature_idx,
-                column_data.cat.get_categories(),
-                column_data.to_physical().to_numpy(),
+                categories,
+                categories_codes.to_numpy(),
+                uniq_categories_codes,
                 py_builder_visitor
             )
+
         dst_callbacks.append(process)
     elif isinstance(dtype, pl.Enum):
         def process():
+            categories_codes = column_data.to_physical().to_numpy()
             _set_features_order_data_frame_categorical_column(
                 flat_feature_idx,
                 dtype.categories,
-                column_data.to_physical().to_numpy(),
+                categories_codes,
+                np.empty(0, dtype=categories_codes.dtype),
                 py_builder_visitor
             )
         dst_callbacks.append(process)
@@ -5172,6 +5228,23 @@ cdef class _PoolBase:
         else:
             non_trivial_data = weights.GetNonTrivialData()
             return [weight for weight in non_trivial_data]
+
+
+    cpdef get_group_weight(self):
+        """
+        Get group weight for each instance.
+
+        Returns
+        -------
+        group_weight : list
+        """
+        cdef const TWeights[float]* group_weights = &(self.__pool.Get()[0].RawTargetData.GetGroupWeights())
+        cdef TConstArrayRef[float] non_trivial_data
+        if group_weights.IsTrivial():
+            return [1.0]*group_weights.GetSize()
+        else:
+            non_trivial_data = group_weights.GetNonTrivialData()
+            return [group_weight for group_weight in non_trivial_data]
 
 
     cpdef get_group_id_hash(self):
@@ -7151,14 +7224,19 @@ cpdef compute_training_options(dict options, DataMetaInfo train_meta_info, DataM
     return json_value_to_dict(trainingOptions)
 
 
-cpdef _get_onnx_model(model, export_parameters):
+cpdef _get_onnx_model(model, export_parameters, _PoolBase pool=None):
     if not model._is_oblivious():
         raise CatBoostError(
             "ONNX-ML export is available only for models on oblivious trees ")
 
+    cdef THashMap[ui32, TString] cat_features_hash_to_string
+    if pool:
+        cat_features_hash_to_string = MergeCatFeaturesHashToString(pool.__pool.Get()[0].ObjectsData.Get()[0])
+
     cdef TString result = ConvertTreeToOnnxProto(
         dereference((<_CatBoost>model).__model),
         to_arcadia_string(export_parameters),
+        &cat_features_hash_to_string if pool else <THashMap[ui32, TString]*>nullptr,
     )
     cdef const char* result_ptr = result.c_str()
     cdef size_t result_len = result.size()

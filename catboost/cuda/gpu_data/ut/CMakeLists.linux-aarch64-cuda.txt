@@ -19,7 +19,7 @@ target_link_libraries(catboost-cuda-gpu_data-ut PUBLIC
   contrib-libs-linux-headers
   contrib-libs-cxxsupp
   yutil
-  build-cow-on
+  build-cow-off
   cpp-testing-unittest_main
   cpp-containers-2d_array
   catboost-cuda-gpu_data
@@ -50,6 +50,7 @@ target_link_options(catboost-cuda-gpu_data-ut PRIVATE
 target_sources(catboost-cuda-gpu_data-ut PRIVATE
   ${PROJECT_SOURCE_DIR}/catboost/cuda/gpu_data/ut/test_bin_builder.cpp
   ${PROJECT_SOURCE_DIR}/catboost/cuda/gpu_data/ut/test_binarization.cpp
+  ${PROJECT_SOURCE_DIR}/catboost/cuda/gpu_data/ut/test_lazy_compressed_index.cpp
   ${PROJECT_SOURCE_DIR}/catboost/cuda/gpu_data/ut/test_uniform_binarization.cpp
 )
 

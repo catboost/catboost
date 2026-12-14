@@ -18,7 +18,7 @@ add_executable(util-thread-ut)
 target_link_libraries(util-thread-ut PUBLIC
   contrib-libs-cxxsupp
   yutil
-  build-cow-on
+  build-cow-off
   library-cpp-cpuid_check
   cpp-testing-unittest_main
   cpp-threading-future
