@@ -60,46 +60,47 @@ namespace NCatboostCuda {
                                    TStripeBuffer<ui32>* partOffsets,
                                    TVector<double>* pointLeafWeights);
 
+    struct TQuantileLeafOrder {
+        TSingleBuffer<ui32> Indices;
+        TSingleBuffer<ui32> Offsets;
+        TSingleBuffer<ui32> EndOfBinsFlags;
+    };
+
+    template <typename TMapping>
+    TQuantileLeafOrder PrepareQuantileLeafOrder(const TCudaBuffer<ui32, TMapping>& bins, ui32 binCount) {
+        const auto mapping = NCudaLib::TSingleMapping(0, bins.GetObjectsSlice().Size());
+        auto singleDevBins = TSingleBuffer<const ui32>::Create(mapping);
+        Reshard(bins, singleDevBins, 0u, false);
+
+        TQuantileLeafOrder order;
+        ComputeByLeafOrder(singleDevBins, binCount, &order.Offsets, &order.Indices);
+        order.EndOfBinsFlags.Reset(mapping);
+        FillBuffer(order.EndOfBinsFlags, ui32(0));
+        MakeEndOfBinsFlags(order.Offsets, &order.EndOfBinsFlags, binCount);
+        return order;
+    }
+
     // This method works with the assumption that the weights are positive
     template <typename TMapping>
-    void ComputeWeightedQuantile(const TCudaBuffer<ui32, TMapping>& bins,
+    void ComputeWeightedQuantile(const TQuantileLeafOrder& order,
                                  const TCudaBuffer<float, TMapping>& targets,
                                  const TCudaBuffer<float, TMapping>& weights,
-                                 ui32 binCount,
-                                 TVector<float>& point,
-                                 const NCatboostOptions::TLossDescription& lossDescription,
-                                 ui32 binarySearchIterations) {
-        const auto &params = lossDescription.GetLossParamsMap();
-        auto it = params.find("alpha");
-        float alpha = it == params.end() ? 0.5 : FromString<float>(it->second);
-
-        auto singleDevMapping = NCudaLib::TSingleMapping(0, targets.GetObjectsSlice().Size());
-
-        //
-        const bool shouldCompress = false;
-        auto singleDevBins = TSingleBuffer<const ui32>::Create(singleDevMapping);
-        Reshard(bins, singleDevBins, 0u, shouldCompress);
+                                 float alpha,
+                                 TSingleBuffer<float>& result) {
+        const auto& singleDevMapping = order.Indices.GetMapping();
+        const ui32 binCount = SafeIntegerCast<ui32>(order.Offsets.GetObjectsSlice().Size() - 1);
 
         auto singleDevTargets = TSingleBuffer<float>::Create(singleDevMapping);
-        Reshard(targets, singleDevTargets, 0u, shouldCompress);
+        Reshard(targets, singleDevTargets, 0u, false);
 
         auto singleDevWeights = TSingleBuffer<float>::Create(singleDevMapping);
-        Reshard(weights, singleDevWeights, 0u, shouldCompress);
-        //
-
-        //
-        auto indices = TSingleBuffer<ui32>::CopyMapping(singleDevBins);
-        TSingleBuffer<ui32> binsOffsets;
-        ComputeByLeafOrder(singleDevBins,
-                           binCount,
-                           &binsOffsets,
-                           &indices);
+        Reshard(weights, singleDevWeights, 0u, false);
 
         auto orderedTargets = TSingleBuffer<float>::Create(singleDevMapping);
-        Gather(orderedTargets, singleDevTargets, indices);
+        Gather(orderedTargets, singleDevTargets, order.Indices);
 
         auto orderedWeights = TSingleBuffer<float>::Create(singleDevMapping);
-        Gather(orderedWeights, singleDevWeights, indices);
+        Gather(orderedWeights, singleDevWeights, order.Indices);
         //
 
         //
@@ -107,17 +108,15 @@ namespace NCatboostCuda {
         auto tmpWeights = TSingleBuffer<float>::CopyMapping(orderedWeights);
         FillBuffer(tmpTargets, 0.0f);
         FillBuffer(tmpWeights, 0.0f);
+        // the whole key is compared: targets differing only in low bits must not keep their original order,
+        // the weight prefix sum below is read along this order
         SegmentedRadixSort(orderedTargets, orderedWeights, tmpTargets,
-                           tmpWeights, binsOffsets, binCount, 10, 32);
+                           tmpWeights, order.Offsets, binCount, 0, 32);
         //
 
         //
-        auto endOfBinsFlags = TSingleBuffer<ui32>::Create(singleDevMapping);
-        FillBuffer(endOfBinsFlags, ui32(0));
-        MakeEndOfBinsFlags(binsOffsets, &endOfBinsFlags, binCount);
-
         auto weightsPrefixSum = TSingleBuffer<float>::Create(singleDevMapping);
-        SegmentedScanVector(orderedWeights, endOfBinsFlags, weightsPrefixSum, true, 1);
+        SegmentedScanVector(orderedWeights, order.EndOfBinsFlags, weightsPrefixSum, true, 1);
         //
 
         //
@@ -127,22 +126,18 @@ namespace NCatboostCuda {
 
         ComputeNeedWeights(orderedTargets,
                            orderedWeights,
-                           binsOffsets,
+                           order.Offsets,
                            &needWeights,
                            alpha);
         //
 
-        auto result = TSingleBuffer<float>::Create(pointMapping);
         CalculateQuantileWithBinarySearch(orderedTargets,
                                           weightsPrefixSum,
                                           needWeights,
-                                          binsOffsets,
+                                          order.Offsets,
                                           binCount,
                                           &result,
-                                          alpha,
-                                          binarySearchIterations);
-
-        result.Read(point);
+                                          alpha);
     }
 
     template <typename TMapping>
@@ -151,37 +146,36 @@ namespace NCatboostCuda {
                             const TCudaBuffer<float, TMapping>& weights,
                             ui32 binCount,
                             TVector<float>& point,
-                            const NCatboostOptions::TLossDescription& lossDescription,
-                            ui32 binarySearchIterations = 16) {
+                            const NCatboostOptions::TLossDescription& lossDescription) {
+        auto result = TSingleBuffer<float>::Create(NCudaLib::TSingleMapping(0, binCount));
+        const auto alpha = NCatboostOptions::GetParamOrDefault(lossDescription, "alpha", 0.5f);
+        const auto order = PrepareQuantileLeafOrder(bins, binCount);
         switch (lossDescription.GetLossFunction()) {
             case ELossFunction::Quantile:
             case ELossFunction::MAE: {
-                ComputeWeightedQuantile(bins,
+                ComputeWeightedQuantile(order,
                                         targets,
                                         weights,
-                                        binCount,
-                                        point,
-                                        lossDescription,
-                                        binarySearchIterations);
-                return;
+                                        alpha,
+                                        result);
+                break;
             }
             case ELossFunction::MAPE: {
                 auto weightsWithTargets = TCudaBuffer<float, TMapping>::CopyMapping(weights);
                 ComputeWeightsWithTargets(targets, weights, &weightsWithTargets);
 
-                ComputeWeightedQuantile(bins,
+                ComputeWeightedQuantile(order,
                                         targets,
                                         weightsWithTargets,
-                                        binCount,
-                                        point,
-                                        lossDescription,
-                                        binarySearchIterations);
-                return;
+                                        alpha,
+                                        result);
+                break;
             }
             default: {
                 CB_ENSURE(false, "Only MAPE, MAE and Quantile are supported for Exact leaves estimation on GPU");
             }
         }
+        result.Read(point);
     }
 
 }

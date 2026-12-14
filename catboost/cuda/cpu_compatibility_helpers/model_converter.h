@@ -17,7 +17,8 @@ namespace NCatboostCuda {
         TModelConverter(const TBinarizedFeaturesManager& manager,
                         const NCB::TQuantizedFeaturesInfoPtr quantizedFeaturesInfo,
                         const NCB::TPerfectHashedToHashedCatValuesMap& perfectHashedToHashedCatValuesMap,
-                        const NCB::TClassificationTargetHelper& targetHelper);
+                        const NCB::TClassificationTargetHelper& targetHelper,
+                        ui32 approxDimension);
 
         TFullModel Convert(const TAdditiveModel<TObliviousTreeModel>& src,
                            THashMap<TFeatureCombination, TProjection>* featureCombinationToProjection) const;
@@ -51,6 +52,7 @@ namespace NCatboostCuda {
         TVector<ENanMode> FloatFeaturesNanMode;
 
         const NCB::TClassificationTargetHelper& TargetHelper;
+        const ui32 ApproxDimension;
     };
 
     TVector<TTargetClassifier> CreateTargetClassifiers(const TBinarizedFeaturesManager& featuresManager);
@@ -60,12 +62,14 @@ namespace NCatboostCuda {
                                          const NCB::TQuantizedFeaturesInfoPtr quantizedFeaturesInfo,
                                          const NCB::TPerfectHashedToHashedCatValuesMap& perfectHashedToHashedCatValuesMap,
                                          const NCB::TClassificationTargetHelper& targetHelper,
+                                         ui32 approxDimension,
                                          const TAdditiveModel<TModel>& treeModel,
                                          THashMap<TFeatureCombination, TProjection>* featureCombinationToProjection) {
         TModelConverter converter(manager,
                                   quantizedFeaturesInfo,
                                   perfectHashedToHashedCatValuesMap,
-                                  targetHelper);
+                                  targetHelper,
+                                  approxDimension);
         return converter.Convert(treeModel, featureCombinationToProjection);
     }
 }

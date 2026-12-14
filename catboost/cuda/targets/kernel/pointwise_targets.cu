@@ -31,6 +31,78 @@ namespace NKernel {
         }
     };
 
+    // MultiQuantile scores one approx dimension; a residual inside Delta is a tie, exactly as on CPU
+    struct TMultiQuantileTarget  {
+        float Alpha;
+        static constexpr double Delta = 1e-6;
+
+        __host__ __device__ __forceinline__ TMultiQuantileTarget(float alpha = 0.5)
+                : Alpha(alpha) {
+        }
+
+        __device__ __forceinline__ float Score(float target, float prediction) const {
+            const double val = static_cast<double>(target) - prediction;
+            if (fabs(val) < Delta) {
+                return 0;
+            }
+            const float multiplier = (val > 0) ? Alpha : -(1.0f - Alpha);
+            return multiplier * (val - copysign(Delta, val));
+        }
+
+        __device__ __forceinline__ float Der(float target, float prediction) const {
+            const double val = static_cast<double>(target) - prediction;
+            if (fabs(val) < Delta) {
+                return 0;
+            }
+            return (val > 0) ? Alpha : -(1.0f - Alpha);
+        }
+
+        __device__ __forceinline__ float Der2(float, float) const {
+            return 0;
+        }
+    };
+
+    template <ui32 BlockSize>
+    __global__ void MultiQuantileImpl(const float* targets, const float* weights, ui32 size,
+                                      const float* predictions, ui64 predictionStride, const ui32* indices,
+                                      const float* alpha, ui32 quantiles, float* value, float* der, ui64 derStride) {
+        const ui32 i = blockIdx.x * BlockSize + threadIdx.x;
+        float score = 0;
+        if (i < size) {
+            const float target = targets[i];
+            const float weight = weights ? weights[i] : 1.0f;
+            const ui32 src = indices ? indices[i] : i;
+            for (ui32 q = 0; q < quantiles; ++q) {
+                const TMultiQuantileTarget loss(alpha[q]);
+                const float prediction = predictions[q * predictionStride + src];
+                if (der) {
+                    der[q * derStride + i] = weight * loss.Der(target, prediction);
+                }
+                if (value) {
+                    score -= weight * loss.Score(target, prediction);
+                }
+            }
+        }
+        if (value) {
+            __shared__ float scores[BlockSize];
+            scores[threadIdx.x] = score;
+            __syncthreads();
+            const float sum = FastInBlockReduce<float>(threadIdx.x, scores, BlockSize);
+            if (threadIdx.x == 0) {
+                atomicAdd(value, sum);
+            }
+        }
+    }
+
+    void MultiQuantileValueAndDer(const float* targets, const float* weights, ui32 size,
+                                  const float* predictions, ui64 predictionStride, const ui32* indices,
+                                  const float* alpha, ui32 quantiles, float* value, float* der, ui64 derStride,
+                                  TCudaStream stream) {
+        constexpr ui32 blockSize = 256;
+        MultiQuantileImpl<blockSize><<<CeilDivide(size, blockSize), blockSize, 0, stream>>>(
+            targets, weights, size, predictions, predictionStride, indices, alpha, quantiles, value, der, derStride);
+    }
+
     struct TTweedieTarget  {
         float VariancePower;
 
