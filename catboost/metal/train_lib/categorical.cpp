@@ -485,8 +485,9 @@ TMetalCategoricalData PrepareCategoricalPermutation(const TTrainingDataProvider&
     // rather than a reserved training bin.
     CB_ENSURE(categoricalOptions.OneHotMaxSize <= 256, "Metal currently supports one_hot_max_size up to 256");
     const auto target = data.TargetData->GetTarget();
-    CB_ENSURE(!target || target->size() == 1,
-              "Metal categorical training currently requires scalar targets");
+    // Multi-target objectives compute their CTRs from the first target column,
+    // as CUDA's BuildCtrTarget does.
+    CB_ENSURE(!target || !target->empty(), "Metal categorical training requires a target");
     TVector<ui32> historyOrder;
     TVector<ui32> groupIds;
     for (const auto& feature : result.AllCatFeatures) {
@@ -510,8 +511,8 @@ TMetalCategoricalData PrepareCategoricalPermutation(const TTrainingDataProvider&
             AppendFeature(bins, std::move(splits), 1, Max<ui32>(1, column.Hashes.size()), &result,
                           0, nullptr, nullptr, column.UniqueValuesOnAll, feature.Position.Index);
         } else {
-            CB_ENSURE(target && target->size() == 1 && (*target)[0].size() == rows,
-                      "Metal categorical CTR training requires one scalar target per row");
+            CB_ENSURE(target && !target->empty() && (*target)[0].size() == rows,
+                      "Metal categorical CTR training requires a target value per row");
             const auto targets = (*target)[0];
             if (historyOrder.empty()) {
                 const auto& block = options.BoostingOptions->PermutationBlockSize;

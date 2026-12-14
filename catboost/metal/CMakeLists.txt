@@ -23,6 +23,7 @@ add_library(catboost-metal-native STATIC
   native/metal_ctrs.mm
   native/metal_sort.mm
   native/metal_projection.mm
+  native/metal_fast.mm
 )
 target_compile_options(catboost-metal-native PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
 target_link_libraries(catboost-metal-native PUBLIC

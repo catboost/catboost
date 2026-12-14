@@ -227,6 +227,61 @@ kernel void ComputeHistograms(const device uchar* bins [[buffer(0)]],
     }
 }
 
+// ComputeHistograms for the leaves whose mask is set (leaf-wise growth: the
+// two leaves of the latest split). Unmasked leaves keep cleared histograms.
+kernel void ComputeMaskedHistograms(const device uchar* bins [[buffer(0)]],
+                              const device float* derivatives [[buffer(1)]],
+                              const device float* sample_weights [[buffer(2)]],
+                              const device uint* row_indices [[buffer(3)]],
+                              const device uint* partition_offsets [[buffer(4)]],
+                              device atomic_float* sums [[buffer(5)]],
+                              device atomic_float* weights [[buffer(6)]],
+                              const device uint* leaf_mask [[buffer(7)]],
+                              constant KernelParams& p [[buffer(8)]],
+                              uint3 thread_position [[thread_position_in_threadgroup]],
+                              uint3 group [[threadgroup_position_in_grid]]) {
+    const uint tid = thread_position.x;
+    const uint begin = partition_offsets[group.z];
+    const uint end = partition_offsets[group.z + 1];
+    if (begin + group.x * 256 >= end || leaf_mask[group.z] == 0u) return;
+    threadgroup atomic_uint local_sums[1024];
+    threadgroup atomic_uint local_weights[1024];
+    threadgroup atomic_uint sum_errors[1024], weight_errors[1024];
+    for (uint cell = tid; cell < 1024; cell += 256) {
+        atomic_store_explicit(local_sums + cell, 0u, memory_order_relaxed);
+        atomic_store_explicit(local_weights + cell, 0u, memory_order_relaxed);
+        atomic_store_explicit(sum_errors + cell, 0u, memory_order_relaxed);
+        atomic_store_explicit(weight_errors + cell, 0u, memory_order_relaxed);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const uint bank = ((tid >> 5) & 3u) * 256;
+    for (uint position = begin + group.x * 256 + tid; position < end;
+         position += p.reserved0 * 256) {
+        const uint row = row_indices[position];
+        const uint bin = uint(bins[ulong(group.y) * p.rows + row]);
+        HistogramAtomicAdd(local_sums + bank + bin, sum_errors + bank + bin, derivatives[row]);
+        HistogramAtomicAdd(local_weights + bank + bin, weight_errors + bank + bin, sample_weights[row]);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid < p.bins) {
+        float2 sum = 0.0f, weight = 0.0f;
+        for (uint bank_id = 0; bank_id < 4; ++bank_id) {
+            const uint local_cell = bank_id * 256 + tid;
+            sum = HistogramMergePair(sum, float2(
+                as_type<float>(atomic_load_explicit(local_sums + local_cell, memory_order_relaxed)),
+                as_type<float>(atomic_load_explicit(sum_errors + local_cell, memory_order_relaxed))));
+            weight = HistogramMergePair(weight, float2(
+                as_type<float>(atomic_load_explicit(local_weights + local_cell, memory_order_relaxed)),
+                as_type<float>(atomic_load_explicit(weight_errors + local_cell, memory_order_relaxed))));
+        }
+        const uint cell = (group.z * p.features + group.y) * p.bins + tid;
+        if (sum.x != 0.0f || sum.y != 0.0f)
+            atomic_fetch_add_explicit(sums + cell, sum.x + sum.y, memory_order_relaxed);
+        if (weight.x != 0.0f || weight.y != 0.0f)
+            atomic_fetch_add_explicit(weights + cell, weight.x + weight.y, memory_order_relaxed);
+    }
+}
+
 // CUDA split_properties_helpers.cuh::ScanHistogramsImpl prefixes numeric
 // bins and leaves one-hot histograms as exact equality bins. Inclusive
 // parallel scans preserve these semantics; reduction order differs from CUDA.

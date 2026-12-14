@@ -123,7 +123,7 @@ struct Runtime {
         const char* names[] = {"MulticlassDerivatives", "MulticlassReduceLeafStats", "MulticlassSolveLeaves",
             "MulticlassInitializeTree", "MulticlassAccumulateDirections", "MulticlassBuildCursor", "MulticlassBuildPublishedCursor",
             "MulticlassFindSplitWinners", "ReduceSplitWinners", "ReduceStructurePartials",
-            "CollectPartitionStatistics", "MulticlassCollectPartitionStatistics", "ClearHistograms", "ComputeHistograms", "ScanHistograms",
+            "CollectPartitionStatistics", "MulticlassCollectPartitionStatistics", "ClearHistograms", "ComputeHistograms", "ComputeMaskedHistograms", "ScanHistograms",
             "UpdateLeafBins", "InitializeRootPartition", "CountDeepPartitionBits", "ScanDeepPartitionTiles",
             "ScanDeepPartitionBlocks", "BuildDeepPartitionOffsets", "ScatterDeepPartitionRows",
             "GenerateBootstrapWeights", "GenerateScoreFeatureNoise",
@@ -332,6 +332,7 @@ public:
             GreedySelected = r.Buffer(uint64_t(MaxLeaves) * 4); GreedyRightIds = r.Buffer(uint64_t(MaxLeaves) * 4);
             GreedySampledOffsets = r.Buffer(uint64_t(MaxLeaves + 1) * 4);
             GreedyWinners = r.Buffer(uint64_t(MaxLeaves) * sizeof(CBMGreedySplit));
+            GreedyLeafMask = r.Buffer(uint64_t(MaxLeaves) * 4);
             GreedyPartials = r.Buffer(uint64_t(MaxLeaves) * K.ScoreGroups * sizeof(CBMGreedySplit));
             GreedyFrontier = r.Buffer(sizeof(CBMGreedyFrontier));
             std::vector<uint32_t> featureOffsets(p.features + 1);
@@ -786,6 +787,12 @@ public:
         uint32_t scoredBatches = 0;
         std::vector<uint8_t> unscored(1, 1);
         std::vector<CBMGreedySplit> cachedWinners(1);
+        // Lossguide and Region split one leaf per round: only the two leaves of
+        // the latest split get new histograms, the others keep their winner
+        // (same inputs, same kernel, same result). Score noise is drawn per
+        // round and enters the rounding, so that case recomputes every leaf.
+        const bool incremental = !FixedSplits.Enabled() && !Langevin && !ForcedGreedyRounds && !NoiseStatistics &&
+            G.Policy != 0;
         while (K.Leaves < MaxLeaves && Options.depth &&
                (ForcedGreedyRounds ? round < ForcedGreedyRounds->size() : Options.candidates != 0)) {
             CBMGreedyFrontier frontier;
@@ -829,6 +836,10 @@ public:
                 }
                 if (Langevin && scoreNewLeaves) { ReadLangevinSeed(CBM_LANGEVIN_SEARCH); ++scoredBatches; }
                 Command c(Stats);
+                if (incremental) {
+                    auto* mask = static_cast<uint32_t*>(GreedyLeafMask.contents);
+                    for (uint32_t leaf = 0; leaf < K.Leaves; ++leaf) mask[leaf] = unscored[leaf];
+                }
                 for (uint32_t k = 0; k < D; ++k) {
                     Binding gradient(Gradients, uint64_t(k) * Options.rows * 4);
                     Binding histogram(HistSums, uint64_t(k) * HistCells * 4);
@@ -837,6 +848,9 @@ public:
                         K, K.HistogramTiles, true, K.Leaves);
                     c.Dispatch("MulticlassCollectPartitionStatistics", {Partials, leafSums, LeafWeights}, K, K.Leaves, true);
                     c.Dispatch("ClearHistograms", {histogram, HistWeights}, K, uint64_t(K.Leaves) * K.Features * K.Bins);
+                    if (incremental) c.Dispatch("ComputeMaskedHistograms", {Bins, gradient, StructureWeights, RowIndices, Offsets,
+                        histogram, HistWeights, GreedyLeafMask}, K, K.HistogramTiles, true, K.Features, K.Leaves);
+                    else
                     c.Dispatch("ComputeHistograms", {Bins, gradient, StructureWeights, RowIndices, Offsets, histogram, HistWeights},
                         K, K.HistogramTiles, true, K.Features, K.Leaves);
                     c.Dispatch("ScanHistograms", {histogram, HistWeights, FeatureTypes}, K, uint64_t(K.Leaves) * K.Features, true);
@@ -859,10 +873,14 @@ public:
                     c.Dispatch("PrefixGreedyBootstrapOffsets", {GreedySampledOffsets}, p, 1, true);
                     terminalOffsets = GreedySampledOffsets;
                 }
-                if (FixedSplits.Enabled() || Langevin) {
+                if (FixedSplits.Enabled() || Langevin || incremental) {
                     c.Wait();
                     auto* winners = static_cast<CBMGreedySplit*>(GreedyWinners.contents);
                     if (FixedSplits.Enabled()) fixedSearch.Merge(winners);
+                    else if (incremental) for (uint32_t leaf = 0; leaf < K.Leaves; ++leaf) {
+                        if (unscored[leaf]) { cachedWinners[leaf] = winners[leaf]; unscored[leaf] = 0; }
+                        else winners[leaf] = cachedWinners[leaf];
+                    }
                     else for (uint32_t leaf = 0; leaf < K.Leaves; ++leaf) {
                         if (scoreMask[leaf]) cachedWinners[leaf] = winners[leaf];
                         else winners[leaf] = cachedWinners[leaf];
@@ -889,11 +907,11 @@ public:
             const auto* winners = static_cast<const CBMGreedySplit*>(GreedyWinners.contents);
             std::vector<GreedyBranch> branches;
             leafNodes.resize(frontier.NewLeaves);
-            if (Langevin) { unscored.resize(frontier.NewLeaves, 0); cachedWinners.resize(frontier.NewLeaves); }
+            if (Langevin || incremental) { unscored.resize(frontier.NewLeaves, 0); cachedWinners.resize(frontier.NewLeaves); }
             for (uint32_t i = 0; i < frontier.Selected; ++i) {
                 const uint32_t parent = selected[i], right = rightIds[parent];
                 if (FixedSplits.Enabled() && !ForcedGreedyRounds) fixedSearch.Split(parent, right);
-                if (Langevin) { unscored[parent] = unscored[right] = 1; cachedWinners[parent] = {}; }
+                if (Langevin || incremental) { unscored[parent] = unscored[right] = 1; cachedWinners[parent] = {}; }
                 const auto split = winners[parent];
                 Require(parent < K.Leaves && right < frontier.NewLeaves && split.Valid, "Invalid vector greedy frontier");
                 const uint32_t leftNode = nodes.size(), rightNode = leftNode + 1;
@@ -1079,7 +1097,7 @@ private:
     GreedyRounds SelectedGreedyRounds;
     const GreedyRounds* ForcedGreedyRounds = nullptr;
     id<MTLBuffer> GreedyDepths, GreedyNextDepths, GreedySelected, GreedyRightIds, GreedySampledOffsets;
-    id<MTLBuffer> GreedyWinners, GreedyPartials, GreedyFrontier, GreedyFeatureOffsets;
+    id<MTLBuffer> GreedyWinners, GreedyPartials, GreedyFrontier, GreedyFeatureOffsets, GreedyLeafMask;
     MathParams M;
     KernelParams K;
     uint32_t D, MaxLeaves, HistCells;

@@ -134,9 +134,12 @@ kernel void AssemblePairwiseLeafMatrix(const device float4* cells [[buffer(0)]],
     const uint curvature = p.leaf_method == 1 ? 2 : 1;
     float4 high = float4(0.0f), low = float4(0.0f);
     if (row != column) {
+        // One fixed order for both mirrored entries keeps the matrix exactly
+        // symmetric (the compensated sum depends on its order).
         const uint reverse = column * p.leaves + row;
-        PairMatrixAdd4(high, low, cells[2 * cell]); PairMatrixAdd4(high, low, cells[2 * cell + 1]);
-        PairMatrixAdd4(high, low, cells[2 * reverse]); PairMatrixAdd4(high, low, cells[2 * reverse + 1]);
+        const uint first = min(cell, reverse), second = max(cell, reverse);
+        PairMatrixAdd4(high, low, cells[2 * first]); PairMatrixAdd4(high, low, cells[2 * first + 1]);
+        PairMatrixAdd4(high, low, cells[2 * second]); PairMatrixAdd4(high, low, cells[2 * second + 1]);
         hessian[cell] = -(high[curvature] + low[curvature]);
     } else {
         for (uint other = 0; other < p.leaves; ++other) {

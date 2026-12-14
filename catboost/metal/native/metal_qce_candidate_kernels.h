@@ -75,8 +75,12 @@ kernel void AccumulateQCECandidateMatrices(const device float4* cache [[buffer(0
     float2 h=hessian[index],g=a==b ? gradient[candidate*leaves+a] : float2(0.0f);
     for (uint query=0;query<p.group_count;++query) {
         const ulong start=(ulong(candidate)*p.group_count+query)*leaves;
-        const float4 ah=cache[2*(start+a)],al=cache[2*(start+a)+1];
-        const float4 bh=cache[2*(start+b)],bl=cache[2*(start+b)+1];
+        // Mirrored cells read their two leaves in one fixed order: the
+        // two-float product below is not commutative in its last bits and
+        // the solver requires an exactly symmetric matrix.
+        const uint ca=min(a,b),cb=max(a,b);
+        const float4 ah=cache[2*(start+ca)],al=cache[2*(start+ca)+1];
+        const float4 bh=cache[2*(start+cb)],bl=cache[2*(start+cb)+1];
         const float total=group_stats[p.group_begin+query].y;
         float2 value=a==b ? float2(ah.y,al.y) : float2(0.0f);
         if (!isfinite(total) || total<0.0f)atomic_fetch_or_explicit(status+candidate,4u,memory_order_relaxed);

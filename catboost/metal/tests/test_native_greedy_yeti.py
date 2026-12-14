@@ -333,7 +333,6 @@ def test_native_greedy_yeti_snapshot_rejects_changed_learn_and_validation_data(t
 
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("extra", (
-    dict(loss_function="YetiRank:mode=NDCG"),
     dict(loss_function="YetiRank:permutations=0"),
     dict(loss_function="YetiRank:decay=-1"),
     dict(bootstrap_type="MVS", subsample=.8),

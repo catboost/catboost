@@ -40,7 +40,10 @@ kernel void OrderedSessionMaskCandidates(device float2* scores [[buffer(0)]],
     if (candidate < count && !active[candidates[candidate].x]) scores[candidate] = float2(FLT_MAX);
 }
 )METAL";
-constexpr uint64_t MemoryLimit = uint64_t(1) << 30;
+// Workspace guard for one Ordered session. Sizes stay below 2^31 bytes, so
+// 32-bit offsets in the kernels cannot overflow. (1 GiB was too small for
+// Ordered boosting with CTR combinations on a few tens of thousands of rows.)
+constexpr uint64_t MemoryLimit = uint64_t(2) << 30;
 constexpr uint64_t HistogramLimit = uint64_t(32) << 20;
 static_assert(CBMMetalKernelAbiVersion == 2, "Review Ordered runtime after shared Metal ABI changes");
 using KernelParams = CBMMetalKernelParams;
@@ -262,7 +265,7 @@ public:
         // Reject an impossible core geometry before allocating the host
         // feature maps or planning histogram tiles.
         Require(uint64_t(P.rows) * P.features * BinBanks + uint64_t(P.features) * 16 + uint64_t(P.candidates) * 20 <= MemoryLimit,
-                "Ordered working set exceeds 1 GiB; reduce rows, features or candidates");
+                "Ordered working set exceeds 2 GiB; reduce rows, features or candidates");
         std::vector<int8_t> featureKinds(P.features, -1);
         for (uint32_t candidate = 0; candidate < P.candidates; ++candidate) {
             const uint32_t type = candidateTypes ? candidateTypes[candidate] : 0;
@@ -347,7 +350,7 @@ public:
             cursorCount * 16 + uint64_t(Tasks) * MaxLeaves * 8 + statBytes + uint64_t(P.candidates) * 20 +
             uint64_t(P.features) * 16 + uint64_t(Tasks) * 16 + uint64_t(groupCount) * 13 + 32768 + exactBytes
             + (histogramPlan ? histogramPlan->Bytes + dataCells * BinBanks + uint64_t(BatchSize) * 8 : 0);
-        Require(bytes <= MemoryLimit, "Ordered working set exceeds 1 GiB; reduce depth, permutations, rows or features");
+        Require(bytes <= MemoryLimit, "Ordered working set exceeds 2 GiB; reduce depth, permutations, rows or features");
         WorkingBytes = bytes;
         std::vector<bool> seen(P.rows);
         for (uint32_t permutation = 0; permutation < P.permutations; ++permutation) {
@@ -486,9 +489,9 @@ public:
     void CreateQueryState(const OrderedTargetOptions* options, uint32_t groupCount, const uint32_t* groupOffsets,
         const float* targets, const float* weights, const uint32_t* permutations) {
         Require(WorkingBytes + uint64_t(CursorCount) * 20 + uint64_t(Tasks) * 32 + 4 <= MemoryLimit,
-                "Ordered query cursor arrays exceed the 1 GiB workspace guard");
+                "Ordered query cursor arrays exceed the 2 GiB workspace guard");
         if (options->Pair) Require(WorkingBytes + uint64_t(CursorCount) * 24 + uint64_t(options->Pair->pair_count) * 44 <= MemoryLimit,
-                "Ordered pair query metadata exceeds the 1 GiB workspace guard");
+                "Ordered pair query metadata exceeds the 2 GiB workspace guard");
         std::vector<float> expandedTargets(CursorCount), expandedWeights(CursorCount);
         std::vector<uint32_t> offsets(1, 0), winners, losers, rowOffsets(CursorCount + 1, 0);
         std::vector<float> edgeWeights;
@@ -564,7 +567,7 @@ public:
             + (P.objective == 17 ? CBMOrderedYetiWorkspace::PlannedBytes(yetiBlocks) : 0)
             + (P.objective == 19 ? uint64_t(CursorCount) * 4 + CBMOrderedCombinationWorkspace::PlannedBytes(combinationBlocks,
                 CombinationOptions, options->Components, P.rows, options->Winners, options->Losers, options->PairWeights) : 0);
-        Require(WorkingBytes + bytes <= MemoryLimit, "Ordered query histories exceed the 1 GiB workspace guard");
+        Require(WorkingBytes + bytes <= MemoryLimit, "Ordered query histories exceed the 2 GiB workspace guard");
         auto& context = Context();
         QueryTargets = context.Buffer(CursorCount * 4ull, expandedTargets.data());
         QueryWeights = context.Buffer(CursorCount * 4ull, expandedWeights.data());
@@ -775,7 +778,7 @@ public:
         const uint64_t mvsBytes = options->bootstrap_type == 4 ? PermutationCursorCount * 4ull +
             ((PermutationCursorCount + 8191) / 8192) * 4ull + mvsGroups * 8ull : 0;
         const uint64_t extra = options->bootstrap_type ? uint64_t(PermutationCursorCount) * 4 + uint64_t(CursorCount) * 8 + mvsBytes : 0;
-        Require(WorkingBytes + extra + NoiseBytes + BacktrackingBytes <= MemoryLimit, "Ordered bootstrap exceeds 1 GiB workspace");
+        Require(WorkingBytes + extra + NoiseBytes + BacktrackingBytes <= MemoryLimit, "Ordered bootstrap exceeds 2 GiB workspace");
         Bootstrap = *options; BootstrapTestOnly = testOnly; BootstrapBytes = extra;
         if (extra) { Multipliers = Context().Buffer(PermutationCursorCount * 4ull); Sampled = Context().Buffer(CursorCount * 8ull); }
         else { Multipliers = nil; Sampled = nil; }
@@ -791,7 +794,7 @@ public:
         Require(std::isfinite(options->random_strength) && options->random_strength >= 0 &&
                 !options->reserved0 && !options->reserved1 && !options->reserved2, "Invalid Ordered random_strength");
         const uint64_t extra = options->random_strength > 0 ? P.features * 4ull + FoldCount * 8ull : 0;
-        Require(WorkingBytes + BootstrapBytes + extra + BacktrackingBytes <= MemoryLimit, "Ordered score noise exceeds 1 GiB workspace");
+        Require(WorkingBytes + BootstrapBytes + extra + BacktrackingBytes <= MemoryLimit, "Ordered score noise exceeds 2 GiB workspace");
         RandomStrength = options->random_strength; NoiseBytes = extra;
         if (extra) { FeatureNoise = Context().Buffer(P.features * 4ull); QualityStatistics = Context().Buffer(FoldCount * 8ull); }
         else { FeatureNoise = nil; QualityStatistics = nil; }
@@ -805,7 +808,7 @@ public:
         Require(!Completed && !Pending.Active && !Failed && type <= 2, "Configure valid Ordered backtracking before the first step");
         Require(P.objective != 17 || type == 0, "Ordered YetiRank requires No leaf backtracking");
         const uint64_t extra = type && P.leaf_iterations > 1 && P.leaf_method != 2 ? uint64_t(Tasks) * (MaxLeaves * 16ull + 12) : 0;
-        Require(WorkingBytes + BootstrapBytes + NoiseBytes + extra <= MemoryLimit, "Ordered backtracking exceeds 1 GiB workspace");
+        Require(WorkingBytes + BootstrapBytes + NoiseBytes + extra <= MemoryLimit, "Ordered backtracking exceeds 2 GiB workspace");
         BacktrackingType = type; BacktrackingBytes = extra;
         if (extra) {
             TrialValues = Context().Buffer(Tasks * MaxLeaves * 4ull);
@@ -840,7 +843,7 @@ public:
         const uint64_t packed = uint64_t(active.size()) * MaxLeaves;
         const uint64_t extra = packed * 32 + uint64_t(Tasks) * (MaxLeaves * 16ull + 12) + active.size() * 4ull;
         Require(WorkingBytes + BootstrapBytes + NoiseBytes + BacktrackingBytes + extra <= MemoryLimit,
-                "Ordered Langevin workspace exceeds 1 GiB");
+                "Ordered Langevin workspace exceeds 2 GiB");
         auto& contextRuntime = Context();
         LangevinTaskIds = contextRuntime.Buffer(active.size() * 4ull, active.data());
         LangevinStatistics = contextRuntime.Buffer(packed * 16);
@@ -1268,7 +1271,7 @@ public:
         if (Dynamic) return;
         const uint64_t extra = uint64_t(P.features) * (PenaltiesConfigured ? 4 : 12);
         Require(WorkingBytes + BootstrapBytes + NoiseBytes + BacktrackingBytes + extra <= MemoryLimit,
-                "Ordered dynamic feature state exceeds 1 GiB");
+                "Ordered dynamic feature state exceeds 2 GiB");
         if (!PenaltiesConfigured) { CtrCounts.assign(P.features, 0); FeatureWeights.assign(P.features, 1); }
         FeatureFlags.assign(P.features, 2); UsedFeatures.assign(P.features, 0); ActiveFeatures.assign(P.features, 1);
         FeatureActivity = Context().Buffer(P.features, ActiveFeatures.data());
@@ -1289,7 +1292,7 @@ public:
         Require(newF64 < UINT32_MAX && newC64 <= UINT32_MAX && newF64 * P.rows <= UINT32_MAX,
                 "Ordered appended dimensions exceed GPU indexing");
         Require(newF64 * P.rows * banks + newF64 * 28 + newC64 * 20 <= MemoryLimit,
-                "Ordered appended feature banks exceed 1 GiB");
+                "Ordered appended feature banks exceed 2 GiB");
         Require(matrices && (!options->candidates || (features && borders)), "Ordered appended input vectors are required");
         Require(options->candidates <= uint64_t(options->features) * options->bins_per_feature,
                 "Ordered appended candidate count exceeds feature grid");
@@ -1348,9 +1351,9 @@ public:
             perCandidate * newBatch + (plan ? plan->Bytes + cells * banks + uint64_t(newBatch) * 8 : 0);
         const uint64_t newNoiseBytes = FeatureNoise ? newF64 * 4 + FoldCount * 8ull : 0;
         Require(WorkingBytes >= oldLayout && WorkingBytes - oldLayout + newLayout + BootstrapBytes + newNoiseBytes + BacktrackingBytes <= MemoryLimit,
-                "Ordered appended working set exceeds 1 GiB");
+                "Ordered appended working set exceeds 2 GiB");
         Require(WorkingBytes + BootstrapBytes + NoiseBytes + BacktrackingBytes + newLayout + (FeatureNoise ? newF64 * 4 : 0) <= MemoryLimit,
-                "Ordered append peak working set exceeds 1 GiB");
+                "Ordered append peak working set exceeds 2 GiB");
         auto nextCounts = CtrCounts; auto nextWeights = FeatureWeights;
         auto nextFlags = FeatureFlags, nextUsed = UsedFeatures, nextActive = ActiveFeatures;
         nextCounts.resize(newF, 0); nextWeights.resize(newF, 1); nextFlags.resize(newF, 2);
@@ -1447,7 +1450,7 @@ public:
         }
         const uint64_t extra = Dynamic ? 0 : uint64_t(P.features) * 8;
         Require(WorkingBytes + BootstrapBytes + NoiseBytes + BacktrackingBytes + extra <= MemoryLimit,
-                "Ordered feature penalty state exceeds 1 GiB");
+                "Ordered feature penalty state exceeds 2 GiB");
         CtrCounts.assign(counts, counts + P.features); FeatureWeights.resize(P.features, 1);
         if (weights) std::copy_n(weights, P.features, FeatureWeights.begin());
         ModelSizeReg = options->model_size_reg; PenaltiesConfigured = true;
@@ -1644,7 +1647,7 @@ extern "C" int cbm_ordered_session_create_banked(const CBMOrderedParams* params,
                 "Ordered bank dimensions are required");
         Require(uint64_t(params->rows) * params->features <= MemoryLimit / banks &&
                 cells == uint64_t(params->rows) * params->features * banks,
-                "Ordered feature bank cell count is invalid or exceeds 1 GiB");
+                "Ordered feature bank cell count is invalid or exceeds 2 GiB");
         Require(bool(groups) == bool(offsets), "Ordered bank group offsets and count must be supplied together");
         auto session = std::make_shared<Session>(params, bins, targets, weights, initial, features, borders,
                                                  permutations, types, groups, offsets, growth, banks);

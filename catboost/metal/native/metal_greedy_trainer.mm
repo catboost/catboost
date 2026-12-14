@@ -168,7 +168,8 @@ struct Runtime {
             "ReduceLeafObjectivePartials", "EstimateNewtonLeafValues", "FinalizeLeafValues",
             "EstimateGreedySimpleLeaves",
             "AddObjectiveBinModelValue", "ReduceObjectiveLoss", "ResetCompactHistogramWorkState",
-            "BuildCompactHistogramJobs", "BuildCompactHistogramDispatchArguments", "ClearCompactHistograms",
+            "BuildCompactHistogramJobs", "BuildMaskedCompactHistogramJobs",
+            "BuildCompactHistogramDispatchArguments", "ClearCompactHistograms",
             "ComputeCompactHistograms", "ScanCompactHistograms", "FindGreedySplitWinners",
             "ReduceGreedySplitWinners", "SelectGreedyLeaves", "RouteGreedySplitRows",
             "UpdateGreedyLeafDepths", "CountGreedyPartitionBits", "ScanGreedyPartitionTiles",
@@ -457,6 +458,7 @@ public:
         Selected = Context->Buffer(MaxLeaves * 4ull); RightIds = Context->Buffer(MaxLeaves * 4ull);
         Frontier = Context->Buffer(sizeof(CBMGreedyFrontier));
         Jobs = Context->Buffer(JobCapacity * 16ull); Active = Context->Buffer(MaxLeaves * 4ull);
+        LeafMask = Context->Buffer(MaxLeaves * 4ull);
         WorkState = Context->Buffer(16); Arguments = Context->Buffer(36);
         Command command(*Context, Info.stats);
         if (!initial) command.Dispatch("InitializeObjectivePredictions", {Prediction}, K, p.rows);
@@ -710,6 +712,7 @@ private:
     id<MTLBuffer> CandidateFeatures, CandidateBins, CandidateTypes, FeatureTypes, FeatureOffsets, FeatureWeights, FeatureNoise;
     id<MTLBuffer> HistSums, HistWeights, LeafSums, LeafWeights, RawValues, Values, OutputWeights, ObjectivePartials, LossPartials;
     id<MTLBuffer> WinnerPartials, Winners, Selected, RightIds, Frontier, Jobs, Active, WorkState, Arguments;
+    id<MTLBuffer> LeafMask;
     std::unique_ptr<CBMPairwiseRuntime> Pairwise;
     std::unique_ptr<CBMYetiRankRuntime> Yeti;
     std::vector<uint64_t> YetiSeeds;
@@ -1036,13 +1039,14 @@ private:
         Require(std::isfinite(loss), "Nonfinite GPU objective loss");
         return loss;
     }
-    void EncodeHistograms(Command& command, id<MTLBuffer> scoreWeights) {
+    void EncodeHistograms(Command& command, id<MTLBuffer> scoreWeights, id<MTLBuffer> leafMask = nil) {
         if (!TotalBins) return;
         // Full compact builds have no paired-child assumptions. Only the
         // reuse=1 path requires symmetric halves; greedy always uses reuse=0.
         const CompactParams p = {K.Rows, K.Features, K.Leaves, TotalBins, 0, 8192, JobCapacity, 0};
         command.Dispatch("ResetCompactHistogramWorkState", {WorkState}, p, 1);
-        command.Dispatch("BuildCompactHistogramJobs", {Offsets, Jobs, Active, WorkState}, p, K.Leaves);
+        if (leafMask) command.Dispatch("BuildMaskedCompactHistogramJobs", {Offsets, Jobs, Active, WorkState, leafMask}, p, K.Leaves);
+        else command.Dispatch("BuildCompactHistogramJobs", {Offsets, Jobs, Active, WorkState}, p, K.Leaves);
         command.Dispatch("BuildCompactHistogramDispatchArguments", {WorkState, Arguments}, p, 1);
         command.Dispatch("ClearCompactHistograms", {HistSums, HistWeights}, p, uint64_t(K.Leaves) * TotalBins);
         command.Indirect("ComputeCompactHistograms", {Data, Gradient, scoreWeights, Rows, FeatureOffsets,
@@ -1099,6 +1103,12 @@ private:
                 "Invalid GPU query Newton split score: row curvatures must be finite and nonnegative");
         const float noiseScale = noisy ? ReadScoreNoiseScale() : 0.f;
         uint32_t growthRound = 0;
+        // Lossguide and Region split one leaf per round, so only the two leaves
+        // of the latest split need new histograms; every other leaf keeps the
+        // winner it already has (same inputs, same kernel, same result). With
+        // score noise the per-round draw enters the rounding, so that case
+        // keeps recomputing every leaf.
+        const bool incremental = !Yeti && !Langevin && !FixedSplits.Enabled() && !noisy && G.Policy != 0 && TotalBins;
         while (K.Leaves < MaxLeaves && Options.depth && Options.candidates) {
             std::vector<uint8_t> scoreMask;
             bool scoreNewLeaves = true;
@@ -1138,7 +1148,11 @@ private:
             search.Dispatch("ReduceStructurePartials", {Gradient, scoreWeights, Rows, Offsets, ObjectivePartials},
                 K, K.HistogramTiles, true, K.Leaves);
             search.Dispatch("CollectPartitionStatistics", {ObjectivePartials, LeafSums, LeafWeights}, K, K.Leaves, true);
-            EncodeHistograms(search, scoreWeights);
+            if (incremental) {
+                auto* mask = static_cast<uint32_t*>(LeafMask.contents);
+                for (uint32_t leaf = 0; leaf < K.Leaves; ++leaf) mask[leaf] = unscored[leaf];
+            }
+            EncodeHistograms(search, scoreWeights, incremental ? LeafMask : nil);
             if (!fixedSearch.IsForced()) {
             search.Dispatch("FindGreedySplitWinners", {HistSums, HistWeights, LeafSums, LeafWeights,
                 CandidateFeatures, CandidateBins, CandidateTypes, FeatureOffsets, FeatureWeights,
@@ -1156,6 +1170,14 @@ private:
                 auto* winners = static_cast<CBMGreedySplit*>(Winners.contents);
                 for (uint32_t leaf = 0; leaf < K.Leaves; ++leaf) {
                     if (scoreMask[leaf]) cachedWinners[leaf] = winners[leaf];
+                    else winners[leaf] = cachedWinners[leaf];
+                }
+                search.Reset();
+            } else if (incremental) {
+                search.Wait();
+                auto* winners = static_cast<CBMGreedySplit*>(Winners.contents);
+                for (uint32_t leaf = 0; leaf < K.Leaves; ++leaf) {
+                    if (unscored[leaf]) { cachedWinners[leaf] = winners[leaf]; unscored[leaf] = 0; }
                     else winners[leaf] = cachedWinners[leaf];
                 }
                 search.Reset();
@@ -1183,11 +1205,11 @@ private:
             const auto* rightIds = static_cast<const uint32_t*>(RightIds.contents);
             const auto* winners = static_cast<const CBMGreedySplit*>(Winners.contents);
             leafNodes.resize(frontier.NewLeaves);
-            if (Yeti || Langevin) { unscored.resize(frontier.NewLeaves, 0); cachedWinners.resize(frontier.NewLeaves); }
+            if (Yeti || Langevin || incremental) { unscored.resize(frontier.NewLeaves, 0); cachedWinners.resize(frontier.NewLeaves); }
             for (uint32_t i = 0; i < frontier.Selected; ++i) {
                 const uint32_t parent = selected[i], rightLeaf = rightIds[parent];
                 if (FixedSplits.Enabled()) fixedSearch.Split(parent, rightLeaf);
-                if (Yeti || Langevin) { unscored[parent] = unscored[rightLeaf] = 1; cachedWinners[parent] = {}; }
+                if (Yeti || Langevin || incremental) { unscored[parent] = unscored[rightLeaf] = 1; cachedWinners[parent] = {}; }
                 const auto split = winners[parent];
                 Require(parent < K.Leaves && rightLeaf < frontier.NewLeaves && split.Valid,
                     "Invalid GPU greedy frontier metadata");

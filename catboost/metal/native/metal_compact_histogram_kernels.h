@@ -138,6 +138,49 @@ kernel void BuildCompactHistogramJobs(
     }
 }
 
+// Leaf-wise growth changes two leaves per round: the same job list restricted
+// to the leaves whose mask is set. The others keep their previous split winner
+// on the host, so their (cleared) histograms are never read.
+kernel void BuildMaskedCompactHistogramJobs(
+    const device uint* partition_offsets [[buffer(0)]],
+    device uint4* jobs [[buffer(1)]],
+    device uint* active [[buffer(2)]],
+    device atomic_uint* state [[buffer(3)]],
+    const device uint* leaf_mask [[buffer(4)]],
+    constant CompactHistogramParams& p [[buffer(5)]],
+    uint leaf [[thread_position_in_grid]]) {
+    const uint partitions = p.reuse ? p.leaves / 2 : p.leaves;
+    if (leaf >= partitions || leaf_mask[leaf] == 0u) return;
+    uint selected = leaf;
+    uint storage = leaf;
+    uint size = partition_offsets[leaf + 1] - partition_offsets[leaf];
+    if (p.reuse) {
+        const uint right = leaf + partitions;
+        const uint right_size = partition_offsets[right + 1] - partition_offsets[right];
+        if (size + right_size == 0) return;
+        selected = size < right_size ? leaf : right;
+        size = min(size, right_size);
+        storage = right;
+    } else if (size == 0) {
+        return;
+    }
+    const uint active_index = atomic_fetch_add_explicit(state + 1, 1u, memory_order_relaxed);
+    active[active_index] = leaf;
+    if (size == 0) return;
+    const uint count = 1 + (size - 1) / p.tile_rows;
+    const uint first = atomic_fetch_add_explicit(state, count, memory_order_relaxed);
+    if (first > p.job_capacity || count > p.job_capacity - first) {
+        atomic_store_explicit(state + 2, 1u, memory_order_relaxed);
+        return;
+    }
+    const uint begin = partition_offsets[selected];
+    const uint end = partition_offsets[selected + 1];
+    for (uint tile = 0; tile < count; ++tile) {
+        const uint start = begin + tile * p.tile_rows;
+        jobs[first + tile] = uint4(start, min(start + p.tile_rows, end), storage, selected);
+    }
+}
+
 // Threads: 1. Output uint[9], not uint3[3] (MSL uint3 has 16-byte alignment).
 // Byte offsets 0/12/24 describe compute/scan/subtract threadgroup counts.
 // Zero group counts are intentional for empty work or metadata failure.

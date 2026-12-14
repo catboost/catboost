@@ -488,9 +488,6 @@ def test_native_plain_compounds_preserve_exact_leaf_estimation(tmp_path, loss, c
 
 @pytest.mark.parametrize("overrides,error", (
     ({"data_partition": "DocParallel"}, "compound CTRs require.*FeatureParallel"),
-    ({"grow_policy": "Depthwise", "data_partition": "DocParallel"}, "compound CTRs support.*symmetric"),
-    ({"grow_policy": "Lossguide", "max_leaves": 5, "data_partition": "DocParallel"}, "compound CTRs support.*symmetric"),
-    ({"grow_policy": "Region", "data_partition": "DocParallel"}, "compound CTRs support.*symmetric"),
     ({"max_ctr_complexity": 32}, "max ctr complexity"),
     ({"combinations_ctr": ["Borders:PriorEstimation=BetaPrior"]}, "(?i)prior estimation|prior.*unsupported|unsupported.*prior"),
     ({"combinations_ctr": ["Counter:Prior=0.5"]}, "(?i)CTR.*(support|implement)|support.*CTR"),
@@ -503,7 +500,9 @@ def test_native_unsupported_compound_options_reject_explicitly(overrides, error)
         fit(options() | overrides, Pool(x, y, **pool_options))
 
 
-@pytest.mark.parametrize("objective", ("MultiClass", "MultiRMSE", "QueryCrossEntropy", "YetiRankPairwise", "PairLogitPairwise"))
+# Multi-dimensional objectives and non-symmetric trees ignore max_ctr_complexity
+# as CUDA does; test_native_cuda_parity.py covers them.
+@pytest.mark.parametrize("objective", ("QueryCrossEntropy", "YetiRankPairwise", "PairLogitPairwise"))
 def test_native_unsupported_compound_objective_families_reject_explicitly(objective):
     x, y, _, pool_options = categorical_problem()
     if objective == "MultiRMSE":

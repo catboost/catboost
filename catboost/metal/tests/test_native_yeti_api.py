@@ -120,7 +120,7 @@ def test_native_initial_model_and_baseline_snapshot(tmp_path):
     np.testing.assert_array_equal(restored.get_test_eval(), direct.get_test_eval())
 
 
-@pytest.mark.parametrize('options', [dict(loss_function='YetiRank:mode=NDCG'),
+@pytest.mark.parametrize('options', [
     dict(loss_function='YetiRank:permutations=0'), dict(loss_function='YetiRank:decay=-1'),
     dict(leaf_estimation_method='Gradient'), dict(leaf_estimation_backtracking='Armijo'),
     dict(boosting_type='Ordered', score_function='L2')])

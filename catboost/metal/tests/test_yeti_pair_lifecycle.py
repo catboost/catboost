@@ -66,7 +66,7 @@ def test_pfound_best_model_uses_maximum_and_public_defaults():
     assert default.leaf_estimation_method=='Simple' and default.leaf_estimation_iterations==1 and default.l2_leaf_reg==0
 
 
-@pytest.mark.parametrize('extra',[{'bootstrap_type':'Poisson'},{'bootstrap_type':'MVS'},{'sampling_unit':'Row'},
+@pytest.mark.parametrize('extra',[{'bootstrap_type':'Poisson'},{'sampling_unit':'Row'},
     {'leaf_estimation_backtracking':'AnyImprovement'},{'leaf_estimation_iterations':2},{'depth':0},{'depth':9}])
 def test_public_rejects_unimplemented_or_invalid_combinations(extra):
     with pytest.raises(ValueError):CatBoostMetalRanker(loss_function='YetiRankPairwise',**extra)

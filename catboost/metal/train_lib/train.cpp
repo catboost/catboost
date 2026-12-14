@@ -1,5 +1,6 @@
 // Native adapter for the CUDA algorithms translated to Metal. Pool preparation,
 // quantization and final model construction remain in CatBoost's shared code.
+#include "fast_train.h"
 #include "progress.h"
 #include "fixed_splits.h"
 #include "feature_metadata.h"
@@ -32,6 +33,7 @@
 #include <catboost/libs/eval_result/eval_result.h>
 #include <catboost/libs/overfitting_detector/error_tracker.h>
 #include <catboost/libs/data/objects.h>
+#include <util/system/env.h>
 #include <util/stream/file.h>
 #include <util/generic/set.h>
 #include <catboost/libs/data/target.h>
@@ -94,10 +96,41 @@ namespace {
                 "Metal Combination and custom objectives require Newton, Gradient or Simple leaf estimation");
         }
         if (combination) ParseMetalCombinationComponents(options->LossFunctionDescription.Get());
+        if (greedy && EqualToOneOf(objective, ELossFunction::MAE, ELossFunction::Quantile, ELossFunction::MAPE,
+                                   ELossFunction::LogLinQuantile)) {
+            // These objectives have no second derivative, so for Depthwise,
+            // Lossguide and Region trees a Newton score (the shared default for
+            // Lossguide) has nothing to weight the leaves with and every split
+            // degenerates. With unit hessians NewtonL2 and NewtonCosine are
+            // exactly L2 and Cosine. Symmetric trees keep their own handling.
+            if (tree.ScoreFunction == EScoreFunction::NewtonL2) {
+                tree.ScoreFunction = EScoreFunction::L2;
+            } else if (tree.ScoreFunction == EScoreFunction::NewtonCosine) {
+                tree.ScoreFunction = EScoreFunction::Cosine;
+            }
+        }
         boosting.BoostingType.SetDefault(EBoostingType::Plain);
         options->CatFeatureParams->MaxTensorComplexity.SetDefault(1);
-        const bool treeCtrs = options->CatFeatureParams->MaxTensorComplexity > 1;
         const bool ordered = boosting.BoostingType == EBoostingType::Ordered;
+        if (vectorBackend || greedy) {
+            // CUDA builds feature combinations only in its symmetric-tree
+            // scalar searcher and uses doc-parallel data for everything else,
+            // so there these two settings change nothing. Accept them the same way.
+            if (options->CatFeatureParams->MaxTensorComplexity > 1) {
+                CATBOOST_WARNING_LOG << "Metal trains "
+                    << (vectorBackend ? "multi-dimensional objectives" : "non-symmetric trees")
+                    << " with simple CTRs only; max_ctr_complexity="
+                    << options->CatFeatureParams->MaxTensorComplexity.Get() << " is ignored (as in CUDA training)" << Endl;
+                options->CatFeatureParams->MaxTensorComplexity.Set(1);
+            }
+            if (vectorBackend && !ordered && boosting.DataPartitionType.IsSet() &&
+                boosting.DataPartitionType == EDataPartitionType::FeatureParallel) {
+                CATBOOST_WARNING_LOG << "Metal trains multi-dimensional objectives doc-parallel; "
+                    "data_partition=FeatureParallel is ignored (as in CUDA training)" << Endl;
+                boosting.DataPartitionType.Set(EDataPartitionType::DocParallel);
+            }
+        }
+        const bool treeCtrs = options->CatFeatureParams->MaxTensorComplexity > 1;
         boosting.DataPartitionType.SetDefault(ordered || treeCtrs ? EDataPartitionType::FeatureParallel : EDataPartitionType::DocParallel);
         boosting.PermutationCount.SetDefault(4);
         if (treeCtrs) {
@@ -118,6 +151,13 @@ namespace {
                       "Native Metal full-matrix query and pairwise objectives require Plain boosting");
             CB_ENSURE(tree.LeavesEstimationMethod != ELeavesEstimation::Exact,
                       "Native Metal query and pairwise objectives support Newton or Gradient leaves");
+        }
+        if (yetiPair && tree.BootstrapConfig->GetBootstrapType() == EBootstrapType::MVS) {
+            // CUDA's YetiRankPairwise samples for Bernoulli and Bayesian only;
+            // with MVS it trains on every pair.
+            CATBOOST_WARNING_LOG << "Metal YetiRankPairwise does not sample with MVS; training uses every object "
+                "(as in CUDA training)" << Endl;
+            tree.BootstrapConfig.Get().GetBootstrapType().Set(EBootstrapType::No);
         }
         if (coupled || qce || yetiPair) {
             CB_ENSURE(tree.MaxDepth <= 8, "Metal full-matrix objectives support depth <= 8 like CUDA");
@@ -148,7 +188,11 @@ namespace {
             for (const auto& item : lossParams) {
                 CB_ENSURE(item.first == "permutations" || item.first == "decay" || item.first == "mode",
                     "Metal YetiRank supports classic permutations and decay parameters only");
-                if (item.first == "mode") CB_ENSURE(item.second == "Classic", "Metal YetiRank requires mode=Classic");
+                if (item.first == "mode" && item.second != "Classic") {
+                    // The CUDA trainer accepts the mode and trains the classic objective.
+                    CATBOOST_WARNING_LOG << "GPU training uses the Classic YetiRank weights; mode=" << item.second
+                        << " is ignored (as in CUDA training)" << Endl;
+                }
             }
         } else if (!custom) options->MetricOptions->EvalMetric.SetDefault(options->LossFunctionDescription.Get());
 
@@ -736,6 +780,20 @@ namespace {
                       customSource.find('\0') == TString::npos),
                       "Metal custom objectives require 1..65536 source bytes without NUL via calc_ders_range_metal");
             CB_ENSURE(!dstLearnProgress, "Metal does not expose CPU learn-progress state");
+            if (!modelBased) {
+                // Hybrid engine: GPU histograms and split scoring with host CTR
+                // statistics. Configurations it does not cover use the engine below.
+                TString fastReason;
+                if (TryTrainMetalFast(internalOptions, catboostOptions, outputOptions, objectiveDescriptor,
+                        evalMetricDescriptor, trainingData, labelConverter, trainingCallbacks, customCallbacks,
+                        initModel.Defined(), executor, dstModel, evalResultPtrs, metricsAndTimeHistory, &fastReason)) {
+                    return;
+                }
+                CATBOOST_DEBUG_LOG << "Metal fast engine not used: " << fastReason << Endl;
+                if (!GetEnv("CATBOOST_METAL_FAST_PROFILE").empty()) {
+                    Cerr << "Metal fast engine not used: " << fastReason << Endl;
+                }
+            }
             NCatboostOptions::TCatBoostOptions options(catboostOptions);
             if (modelBased && !modelBased->LoadBaseline) {
                 options.BoostingOptions->BoostFromAverage.Set(false);
@@ -819,8 +877,6 @@ namespace {
             CB_ENSURE((target && (target->size() == 1 || (multioutput && !target->empty()))) || (pairwise && !target),
                       "Metal requires scalar targets or matching multioutput target columns");
             const TConstArrayRef<float> targets = target ? (*target)[0] : TConstArrayRef<float>();
-            if (yeti) for (float value : targets) CB_ENSURE(value >= 0 && value <= 1,
-                "Metal classic YetiRank with PFound requires targets in [0,1]");
             const auto sampleWeights = GetWeights(*trainingData.Learn->TargetData);
             TMaybe<TMetalCombinationData> combinationData;
             if (combination) combinationData = PrepareMetalCombinationData(options.LossFunctionDescription.Get(),
@@ -875,7 +931,8 @@ namespace {
                 bias = CalcMetalInitialBias(options.LossFunctionDescription.Get(), targets, sampleWeights);
             }
             TVector<double> modelBias = multioutput ? MetalMultiOutputBias(*target, sampleWeights,
-                approxDimension, objective, options.BoostingOptions->BoostFromAverage) : TVector<double>(approxDimension, bias);
+                approxDimension, objective, options.BoostingOptions->BoostFromAverage, !initModel && !baseline)
+                : TVector<double>(approxDimension, bias);
             TVector<float> initialPredictions;
             if (initModel || baseline || multioutput) {
                 initialPredictions.assign(ui64(data.Rows) * approxDimension, bias);
@@ -1310,8 +1367,6 @@ namespace {
                             options.LossFunctionDescription.Get());
                         const int draws = NCatboostOptions::GetYetiRankPermutations(options.LossFunctionDescription.Get());
                         CB_ENSURE(draws >= 1 && draws <= 10000, "Metal YetiRank permutations must be in [1,10000]");
-                        for (float target : targets) CB_ENSURE(target >= 0 && target <= 1,
-                            "Metal classic YetiRank with PFound requires targets in [0,1]");
                         CBMYetiRankOptions yetiOptions = {query.Options.group_count, static_cast<ui32>(draws),
                             static_cast<float>(NCatboostOptions::GetYetiRankDecay(options.LossFunctionDescription.Get())), 0};
                         CB_ENSURE(cbm_session_create_yeti(&params, &objectiveOptions, &yetiOptions,
@@ -1324,8 +1379,6 @@ namespace {
                         const auto query = PrepareMetalQueryData(*trainingData.Learn->ObjectsGrouping, options.LossFunctionDescription.Get());
                         const int draws = NCatboostOptions::GetYetiRankPermutations(options.LossFunctionDescription.Get());
                         CB_ENSURE(draws >= 1 && draws <= 10000, "Metal YetiRankPairwise permutations must be in [1,10000]");
-                        for (float target : targets) CB_ENSURE(target >= 0 && target <= 1,
-                            "Metal YetiRankPairwise with PFound requires targets in [0,1]");
                         const CBMYetiRankPairwiseOptions yetiOptions = {query.Options.group_count,static_cast<ui32>(draws),
                             static_cast<float>(NCatboostOptions::GetYetiRankDecay(options.LossFunctionDescription.Get())),
                             options.ObliviousTreeOptions->BootstrapConfig->GetSamplingUnit() == ESamplingUnit::Group ? 1u : 0u};
@@ -1557,7 +1610,8 @@ namespace {
             data.TreeCtrs = treeCtrFeatures.Get();
             TFullModel initialBiasModel;
             const TFullModel* progressInitialModel = initModel ? *initModel : nullptr;
-            if (multioutput && options.BoostingOptions->BoostFromAverage) {
+            if (multioutput && (options.BoostingOptions->BoostFromAverage ||
+                                AnyOf(modelBias, [](double value) { return value != 0; }))) {
                 initialBiasModel = MetalMultiOutputBiasModel(modelBias);
                 progressInitialModel = &initialBiasModel;
             }
