@@ -53,10 +53,11 @@ namespace NCB {
                         initial.emplace_back(data.GetObjectCount(), value);
                     }
                 } else {
-                    initial = ApplyModelMulti(
+                    initial = ApplyMetalModelMulti(
                         *initModel,
-                        initModelObjects ? *initModelObjects : *data.ObjectsData,
-                        EPredictionType::InternalRawFormulaVal, 0, 0, executor);
+                        initModelObjects ? static_cast<const TObjectsDataProvider&>(*initModelObjects)
+                                         : static_cast<const TObjectsDataProvider&>(*data.ObjectsData),
+                        executor);
                 }
                 CB_ENSURE(initial.size() == approxDimension,
                     "Initial model output dimension differs from the Metal training approximation dimension");
@@ -115,9 +116,9 @@ namespace NCB {
             NPar::ILocalExecutor* executor,
             TVector<TVector<double>>* cursor)
         {
-            const auto delta = tree.ModelTrees->GetEstimatedFeatures().empty()
-                ? ApplyModelMulti(tree, *data.ObjectsData, EPredictionType::RawFormulaVal, 0, 1, executor)
-                : ApplyMetalModelWithEstimatedFeatures(tree, data, featureEstimators, executor);
+            // Falls back to the shared applier unless the tree uses estimated
+            // features or the Pool has numeric columns wider than a byte.
+            const auto delta = ApplyMetalModelWithEstimatedFeatures(tree, data, featureEstimators, executor);
             CB_ENSURE(delta.size() == cursor->size(),
                 "Unexpected Metal training progress prediction dimensions");
             for (size_t dim = 0; dim < delta.size(); ++dim) {

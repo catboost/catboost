@@ -88,8 +88,11 @@ namespace NCB {
         for (ui32 dense = 0; dense < numericCount; ++dense) {
             const auto& feature = data.AllFloatFeatures[data.FeatureIndices[dense]];
             const auto& ids = original.ByFlatIndex[feature.Position.FlatIndex];
-            CB_ENSURE(ids.size() == 1, "Metal numeric source metadata requires at most 255 borders per column");
-            addOriginal(dense, ids.front(), feature.Borders.size(), feature.Borders.size() + 1);
+            // One manager id per 255-border slice, in the order of the columns.
+            const ui32 slice = data.FeatureBorderBase[dense] / 255;
+            CB_ENSURE(slice < ids.size(), "Metal numeric column has no source feature slice");
+            const ui32 borders = Min<ui32>(255, feature.Borders.size() - data.FeatureBorderBase[dense]);
+            addOriginal(dense, ids[slice], borders, borders + 1);
         }
 
         // GetKnownSimpleCtrTypes creates the global binarization registry by

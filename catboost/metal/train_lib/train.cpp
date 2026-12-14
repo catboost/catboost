@@ -1,5 +1,6 @@
 // Native adapter for the CUDA algorithms translated to Metal. Pool preparation,
 // quantization and final model construction remain in CatBoost's shared code.
+#include "estimated_features_apply.h"
 #include "fast_train.h"
 #include "progress.h"
 #include "fixed_splits.h"
@@ -112,13 +113,18 @@ namespace {
         boosting.BoostingType.SetDefault(EBoostingType::Plain);
         options->CatFeatureParams->MaxTensorComplexity.SetDefault(1);
         const bool ordered = boosting.BoostingType == EBoostingType::Ordered;
-        if (vectorBackend || greedy) {
+        const bool fullMatrix = coupled || yetiPair || qce;
+        if (vectorBackend || greedy || fullMatrix) {
             // CUDA builds feature combinations only in its symmetric-tree
-            // scalar searcher and uses doc-parallel data for everything else,
-            // so there these two settings change nothing. Accept them the same way.
+            // scalar searcher and uses doc-parallel data for everything else
+            // (measured on CUDA: PairLogitPairwise, YetiRankPairwise and
+            // QueryCrossEntropy models hold single-feature CTRs whatever
+            // max_ctr_complexity says), so there these two settings change
+            // nothing. Accept them the same way.
             if (options->CatFeatureParams->MaxTensorComplexity > 1) {
                 CATBOOST_WARNING_LOG << "Metal trains "
-                    << (vectorBackend ? "multi-dimensional objectives" : "non-symmetric trees")
+                    << (vectorBackend ? "multi-dimensional objectives" :
+                        greedy ? "non-symmetric trees" : "full-matrix pairwise objectives")
                     << " with simple CTRs only; max_ctr_complexity="
                     << options->CatFeatureParams->MaxTensorComplexity.Get() << " is ignored (as in CUDA training)" << Endl;
                 options->CatFeatureParams->MaxTensorComplexity.Set(1);
@@ -338,6 +344,12 @@ namespace {
         ui32 BinsPerFeature = 1;
         TVector<TFloatFeature> AllFloatFeatures;
         TVector<ui32> FeatureIndices;
+        // A numeric feature with more than 255 borders is stored as several
+        // byte columns of up to 255 borders each (CUDA's slices): column k
+        // holds clamp(bin - 255 * k, 0, borders in the slice). The entry is the
+        // index of the column's first border.
+        TVector<ui32> FeatureBorderBase;
+        static constexpr ui32 BordersPerColumn = 255;
         TVector<ui8> Bins;
         TVector<TVector<ui8>> AdditionalPermutationBins;
         TVector<ui32> CandidateFeatures;
@@ -369,8 +381,10 @@ namespace {
             CB_ENSURE(feature < FeatureCount(), "Metal returned an invalid feature index");
             if (feature < FeatureIndices.size()) {
                 const auto& numeric = AllFloatFeatures[FeatureIndices[feature]];
-                CB_ENSURE(type == 0 && bin < numeric.Borders.size(), "Metal returned an invalid numeric split");
-                return TModelSplit(TFloatSplit{numeric.Position.Index, numeric.Borders[bin]});
+                const ui32 border = FeatureBorderBase[feature] + bin;
+                CB_ENSURE(type == 0 && bin < BordersPerColumn && border < numeric.Borders.size(),
+                          "Metal returned an invalid numeric split");
+                return TModelSplit(TFloatSplit{numeric.Position.Index, numeric.Borders[border]});
             }
             if (feature < CategoricalFeatureEnd())
                 return Categorical.GetSplit(feature - FeatureIndices.size(), bin, type);
@@ -401,25 +415,31 @@ namespace {
             if (!layout.GetExternalFeatureMetaInfo(feature.Position.FlatIndex).IsAvailable) {
                 continue;
             }
-            CB_ENSURE(feature.Borders.size() <= 255,
-                      "Metal requires at most 255 borders per numeric feature");
+            CB_ENSURE(feature.Borders.size() < Max<ui16>(), "Metal requires fewer than 65535 borders per numeric feature");
             const auto holder = objects.GetFloatFeature(feature.Position.Index);
             CB_ENSURE(holder, "An available numeric feature has no quantized values");
             const auto values = (*holder)->ExtractValues<ui16>(executor);
             CB_ENSURE(values.size() == result.Rows, "Quantized feature row count mismatch");
-            const ui32 denseFeature = result.FeatureIndices.size();
-            result.FeatureIndices.push_back(i);
-            result.BinsPerFeature = Max<ui32>(result.BinsPerFeature, feature.Borders.size() + 1);
-            CB_ENSURE(ui64(result.Bins.size()) + values.size() <= cbm_metal_working_set_limit(),
-                      "Metal quantized input exceeds the Metal training workspace budget");
-            for (ui16 value : values) {
-                CB_ENSURE(value <= feature.Borders.size(), "Quantized value is outside feature borders");
-                result.Bins.push_back(static_cast<ui8>(value));
-            }
-            for (ui32 border = 0; border < feature.Borders.size(); ++border) {
-                result.CandidateFeatures.push_back(denseFeature);
-                result.CandidateBins.push_back(border);
-                result.CandidateTypes.push_back(0);
+            const ui32 borderCount = feature.Borders.size();
+            const ui32 columns = Max<ui32>(1, (borderCount + TMetalData::BordersPerColumn - 1) / TMetalData::BordersPerColumn);
+            for (ui32 column = 0; column < columns; ++column) {
+                const ui32 base = column * TMetalData::BordersPerColumn;
+                const ui32 columnBorders = Min<ui32>(TMetalData::BordersPerColumn, borderCount - base);
+                const ui32 denseFeature = result.FeatureIndices.size();
+                result.FeatureIndices.push_back(i);
+                result.FeatureBorderBase.push_back(base);
+                result.BinsPerFeature = Max<ui32>(result.BinsPerFeature, columnBorders + 1);
+                CB_ENSURE(ui64(result.Bins.size()) + values.size() <= cbm_metal_working_set_limit(),
+                          "Metal quantized input exceeds the Metal training workspace budget");
+                for (ui16 value : values) {
+                    CB_ENSURE(value <= borderCount, "Quantized value is outside feature borders");
+                    result.Bins.push_back(static_cast<ui8>(value > base ? Min<ui32>(value - base, columnBorders) : 0));
+                }
+                for (ui32 border = 0; border < columnBorders; ++border) {
+                    result.CandidateFeatures.push_back(denseFeature);
+                    result.CandidateBins.push_back(border);
+                    result.CandidateTypes.push_back(0);
+                }
             }
         }
         result.Categorical = PrepareMetalCategoricalPermutations(data, options, executor,
@@ -707,8 +727,7 @@ namespace {
                         ui64(base.LeafCapacity) * dimensions),
                     MakeConstArrayRef(snapshot.Weights).Slice(ui64(tree) * base.LeafCapacity, base.LeafCapacity),
                     nullptr, dimensions, base.SignedWeights);
-            const auto delta = ApplyModelMulti(single, *pools.Test.front()->ObjectsData,
-                EPredictionType::InternalRawFormulaVal, 0, 0, executor);
+            const auto delta = ApplyMetalModelMulti(single, *pools.Test.front()->ObjectsData, executor);
             for (ui32 row = 0; row < pools.Test.front()->GetObjectCount(); ++row) {
                 for (ui32 dim = 0; dim < dimensions; ++dim) {
                     float& value = (*test)[ui64(row) * dimensions + dim];
@@ -951,9 +970,8 @@ namespace {
                               "Metal does not yet support initial models containing text or embedding features");
                     CB_ENSURE(initModelApplyCompatiblePools.Learn,
                               "Initial-model-compatible training data is required");
-                    const auto initialApprox = ApplyModelMulti(**initModel,
-                        *initModelApplyCompatiblePools.Learn->ObjectsData,
-                        EPredictionType::InternalRawFormulaVal, 0, (*initModel)->GetTreeCount(), executor);
+                    const auto initialApprox = ApplyMetalModelMulti(**initModel,
+                        *initModelApplyCompatiblePools.Learn->ObjectsData, executor);
                     for (ui32 dimension = 0; dimension < approxDimension; ++dimension) {
                         for (ui32 row = 0; row < data.Rows; ++row) {
                             initialPredictions[ui64(row) * approxDimension + dimension] +=

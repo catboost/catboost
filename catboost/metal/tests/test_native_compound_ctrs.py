@@ -500,18 +500,9 @@ def test_native_unsupported_compound_options_reject_explicitly(overrides, error)
         fit(options() | overrides, Pool(x, y, **pool_options))
 
 
-# Multi-dimensional objectives and non-symmetric trees ignore max_ctr_complexity
-# as CUDA does; test_native_cuda_parity.py covers them.
-@pytest.mark.parametrize("objective", ("QueryCrossEntropy", "YetiRankPairwise", "PairLogitPairwise"))
-def test_native_unsupported_compound_objective_families_reject_explicitly(objective):
-    x, y, _, pool_options = categorical_problem()
-    if objective == "MultiRMSE":
-        y = np.column_stack((y, 1 - y))
-    elif objective in ("QueryCrossEntropy", "YetiRankPairwise", "PairLogitPairwise"):
-        pool_options["group_id"] = np.zeros(len(x), dtype=np.uint64)
-    config = options(loss_function=objective, data_partition="DocParallel")
-    with pytest.raises(CatBoostError, match="compound CTRs support.*symmetric"):
-        CatBoost(config).fit(Pool(x, y, **pool_options))
+# Multi-dimensional objectives, non-symmetric trees and the full-matrix pairwise
+# objectives ignore max_ctr_complexity as CUDA does; test_native_cuda_parity.py
+# covers them.
 
 
 @pytest.mark.parametrize("kind", CTR_KINDS)

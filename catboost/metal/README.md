@@ -338,7 +338,10 @@ structure and a sweep of options, about 2,800 runs) on Metal, on CUDA
   YetiRankPairwise relevance labels outside [0, 1]; `gpu_ram_part` and
   `pinned_memory_size` (ignored: Metal uses unified memory); multi-target
   objectives with categorical features (CTRs use the first target column);
-  more than 255 borders per numeric feature (fast engine only).
+  more than 255 borders per numeric feature on both engines (each such
+  feature becomes several byte columns of up to 255 borders, as on CUDA; text
+  and embedding features keep at most 255 borders each, where CUDA can stop
+  with "too many borders").
 - RMSEWithUncertainty starts from the optimal constant (mean, half the log
   variance) as CPU and CUDA do, and Depthwise/Lossguide/Region trees for MAE,
   Quantile, MAPE and LogLinQuantile use the L2/Cosine score (the Newton scores
@@ -347,9 +350,13 @@ structure and a sweep of options, about 2,800 runs) on Metal, on CUDA
   Depthwise/Lossguide/Region trees for MAE, MAPE, Quantile and LogLinQuantile,
   Region trees for multi-dimensional objectives, and LogCosh.
 - Ignored like CUDA, with a warning: `max_ctr_complexity` above 1 for
-  multi-dimensional objectives and for Depthwise/Lossguide/Region trees (CUDA
-  builds feature combinations only for symmetric scalar trees), and
-  `data_partition="FeatureParallel"` for multi-dimensional objectives.
+  multi-dimensional objectives, for Depthwise/Lossguide/Region trees and for
+  PairLogitPairwise, YetiRankPairwise and QueryCrossEntropy (CUDA builds
+  feature combinations only for symmetric scalar trees; models it trains for
+  these objectives hold single-feature CTRs whatever the setting, checked on
+  CatBoost 1.2.5 with an RTX 3080), and `data_partition="FeatureParallel"` for
+  multi-dimensional objectives. The CPU trainer does build combinations in
+  these cases.
 - Defaults that differ: with categorical features the general engine keeps
   `max_ctr_complexity=1` unless it is set, while the fast engine uses CatBoost's
   default of 4.
@@ -359,15 +366,15 @@ structure and a sweep of options, about 2,800 runs) on Metal, on CUDA
   parent-leaf pair once per tree level and reduces every candidate from that
   order (`CATBOOST_METAL_PAIRWISE_SORTED_TILES=1` restores the earlier
   per-candidate-tile sort, which gives the same results about ten times
-  slower).
+  slower). Their cost also grows in proportion to the number of borders,
+  because every candidate split is reduced over all pairs, and CUDA's barely
+  grows. The 1.5 to 4 times above is for the default 32 borders; PairLogitPairwise
+  with `border_count=1024` measured 169 s against 3.2 s on the RTX 3080 for
+  40 trees (YetiRankPairwise 94 s against 4.0 s).
 - Also slower than CUDA and the CPU: Ordered boosting combined with CTR
   feature combinations (`max_ctr_complexity` above 1), which rebuilds its
   permutation histories on every appended combination.
-- Not supported: CTR feature combinations for PairLogitPairwise,
-  YetiRankPairwise and QueryCrossEntropy (set `max_ctr_complexity=1`, the
-  general engine's default);
-  more than 255 borders per numeric feature on the general
-  engine, and more than one GPU device. YetiRankPairwise with MVS trains
+- Not supported: more than one GPU device. YetiRankPairwise with MVS trains
   without sampling, as on CUDA.
 
 Lossguide and Region trees on the general engine (multiclass, multi-target,
@@ -438,7 +445,8 @@ also fit the device's maximum buffer length. Other trainers retain their own
 limits. Plain FeatureParallel stores new dynamic CTR columns in packed segments
 for each permutation. Capacity therefore depends on the encoded columns, their
 bin counts and the number of histories. The existing 512 MiB output limit,
-2²⁴-row bound and 255-border numeric limit still apply.
+2²⁴-row bound still applies; a numeric feature with more than 255 borders
+occupies one byte column per 255 borders.
 
 Native and standalone Ordered retain complete prefix cursors and whole-group
 histories for the supported scalar/query/ranking objectives. Public

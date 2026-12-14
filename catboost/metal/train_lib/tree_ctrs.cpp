@@ -269,14 +269,16 @@ public:
             const auto holder = Objects.GetFloatFeature(split.FloatFeature);
             CB_ENSURE(holder, "Metal tree CTR numeric values are unavailable");
             const auto values = (*holder)->ExtractValues<ui16>(Executor);
-            CB_ENSURE(values.size() == Rows && feature->Borders.size() <= 255,
-                      "Metal tree CTR numeric bins are invalid");
+            CB_ENSURE(values.size() == Rows, "Metal tree CTR numeric bins are invalid");
             result.Types.push_back(1);
             result.Features.push_back(result.Bins.size() / Rows);
-            result.Thresholds.push_back(border - feature->Borders.begin());
+            const ui32 threshold = border - feature->Borders.begin();
+            // Bins of a wide feature do not fit a byte: store the predicate.
+            const bool wide = feature->Borders.size() > 255;
+            result.Thresholds.push_back(wide ? 0 : threshold);
             for (ui16 value : values) {
                 CB_ENSURE(value <= feature->Borders.size(), "Metal tree CTR numeric bin is out of range");
-                result.Bins.push_back(static_cast<ui8>(value));
+                result.Bins.push_back(static_cast<ui8>(wide ? ui32(value > threshold) : ui32(value)));
             }
         }
         for (const auto& split : projection.OneHotFeatures) {

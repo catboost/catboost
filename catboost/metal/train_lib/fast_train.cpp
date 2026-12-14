@@ -906,7 +906,9 @@ namespace {
             const auto& estimators = *Data.FeatureEstimators;
             const auto& quantized = *Data.Learn->ObjectsData->GetQuantizedFeaturesInfo();
             const auto& binarization = quantized.GetFloatFeatureBinarization(Max<ui32>());
-            CB_ENSURE(binarization.BorderCount <= 255, "Metal estimated features require at most 255 borders");
+            // Text and embedding features get at most 255 borders each, whatever
+    // border_count says (CUDA stops with "too many borders" beyond that).
+    const ui32 estimatedBorderCount = Min<ui32>(binarization.BorderCount, 255);
             TOnCpuGridBuilderFactory gridFactory;
             estimators.ForEach([&](TEstimatorId id, const TFeatureEstimatorPtr& estimator) {
                 if (id.IsOnline != online) return;
@@ -941,7 +943,7 @@ namespace {
                         CB_ENSURE(!test, "Estimated-feature borders must come from the learn set");
                         TVector<float> sorted(values.begin(), values.end());
                         Sort(sorted);
-                        borders = gridFactory.Create(binarization.BorderSelectionType)->BuildBorders(sorted, binarization.BorderCount);
+                        borders = gridFactory.Create(binarization.BorderSelectionType)->BuildBorders(sorted, estimatedBorderCount);
                         // CUDA keeps constant estimated columns in its grid.
                         if (borders.empty()) borders.push_back(0.5f);
                     }
