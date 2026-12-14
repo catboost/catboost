@@ -284,7 +284,7 @@ jobs:
 
       - if: inputs.os == 'windows'
         name: Setup MSVC for model export tests
-        uses: ilammy/msvc-dev-cmd@v1
+        uses: TheMrMilchmann/setup-msvc-dev@v4
         with:
           arch: x64
 
