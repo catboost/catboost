@@ -644,6 +644,12 @@ void NCatboostOptions::TCatBoostOptions::Validate() const {
         }
         ModelBasedEvalOptions.Get().Validate();
 
+        if (lossFunction == ELossFunction::MultiQuantile) {
+            const auto& lossParams = LossFunctionDescription->GetLossParamsMap();
+            CB_ENSURE(GetParamOrDefault(lossParams, "delta", 1e-6) == 1e-6,
+                      "MultiQuantile on GPU supports only delta=1e-6");
+        }
+
         if (samplingUnit == ESamplingUnit::Group) {
             CB_ENSURE(lossFunction == ELossFunction::YetiRankPairwise,
                       "sampling_unit option on GPU is supported only for loss function YetiRankPairwise");
@@ -790,6 +796,9 @@ void NCatboostOptions::TCatBoostOptions::SetNotSpecifiedOptionsToDefaults() {
         if (TaskType == ETaskType::GPU && IsMultiClassOnlyMetric(lossFunction)) {
             CB_ENSURE(bootstrapType != EBootstrapType::MVS, "MVS is not supported for multiclass models on GPU");
         }
+        if (TaskType == ETaskType::GPU && lossFunction == ELossFunction::MultiQuantile) {
+            CB_ENSURE(bootstrapType != EBootstrapType::MVS, "MVS is not supported for MultiQuantile on GPU");
+        }
     }
     if (subsample.IsSet()) {
         CB_ENSURE(bootstrapType != EBootstrapType::Bayesian, "Error: default bootstrap type (bayesian) doesn't support 'subsample' option");
@@ -800,7 +809,7 @@ void NCatboostOptions::TCatBoostOptions::SetNotSpecifiedOptionsToDefaults() {
     }
 
     if (!IsMultiClassOnlyMetric(lossFunction)
-        && !EqualToOneOf(lossFunction, ELossFunction::RMSEWithUncertainty, ELossFunction::MultiLogloss, ELossFunction::MultiCrossEntropy)
+        && !EqualToOneOf(lossFunction, ELossFunction::RMSEWithUncertainty, ELossFunction::MultiLogloss, ELossFunction::MultiCrossEntropy, ELossFunction::MultiQuantile)
         && TaskType == ETaskType::GPU && !boostingType.IsSet()
     ) {
         boostingType.SetDefault(EBoostingType::Ordered);

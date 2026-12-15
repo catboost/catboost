@@ -25,12 +25,14 @@ TModelConverter::TModelConverter(
     const TBinarizedFeaturesManager& manager,
     const TQuantizedFeaturesInfoPtr quantizedFeaturesInfo,
     const TPerfectHashedToHashedCatValuesMap& perfectHashedToHashedCatValuesMap,
-    const TClassificationTargetHelper& targetHelper)
+    const TClassificationTargetHelper& targetHelper,
+    ui32 approxDimension)
     : FeaturesManager(manager)
       , QuantizedFeaturesInfo(quantizedFeaturesInfo)
       , FeaturesLayout(*quantizedFeaturesInfo->GetFeaturesLayout())
       , CatFeatureBinToHashIndex(perfectHashedToHashedCatValuesMap)
-      , TargetHelper(targetHelper) {
+      , TargetHelper(targetHelper)
+      , ApproxDimension(approxDimension) {
     FloatFeaturesNanMode.resize(FeaturesLayout.GetFloatFeatureCount(), ENanMode::Forbidden);
 
     FeaturesLayout.IterateOverAvailableFeatures<EFeatureType::Float>(
@@ -77,7 +79,8 @@ TFullModel TModelConverter::Convert(
     TFullModel coreModel;
     coreModel.ModelInfo["params"] = "{}"; //will be overriden with correct params later
 
-    ui32 cpuApproxDim = 1;
+    // a model with neither multiclass labels nor a bias has its dimension only from the trainer
+    ui32 cpuApproxDim = ApproxDimension;
 
     if (TargetHelper.IsInitialized()) {
         coreModel.ModelInfo["class_params"] = TargetHelper.Serialize();
@@ -148,7 +151,7 @@ TFullModel TModelConverter::Convert(
         THashMap<TFeatureCombination, TProjection>* featureCombinationToProjection) const {
         TFullModel coreModel;
         coreModel.ModelInfo["params"] = "{}"; //will be overriden with correct params later
-        ui32 cpuApproxDim = 1;
+        ui32 cpuApproxDim = ApproxDimension;
 
         if (TargetHelper.IsInitialized()) {
             coreModel.ModelInfo["class_params"] = TargetHelper.Serialize();
