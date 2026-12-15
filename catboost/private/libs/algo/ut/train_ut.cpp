@@ -4,6 +4,10 @@
 #include <catboost/libs/data/data_provider_builders.h>
 #include <catboost/libs/helpers/vector_helpers.h>
 #include <catboost/libs/train_lib/train_model.h>
+#include <catboost/private/libs/algo/approx_dimension.h>
+#include <catboost/private/libs/algo/tensor_search_helpers.h>
+#include <catboost/private/libs/labels/label_converter.h>
+#include <catboost/private/libs/options/catboost_options.h>
 #include <library/cpp/testing/unittest/registar.h>
 #include <library/cpp/json/json_reader.h>
 #include <library/cpp/threading/local_executor/local_executor.h>
@@ -19,6 +23,47 @@ using namespace NCB;
 
 
 Y_UNIT_TEST_SUITE(TTrainTest) {
+    Y_UNIT_TEST(TestMultiQuantileDeltaBoundary) {
+        NJson::TJsonValue tree;
+        tree["loss_function"]["type"] = "MultiQuantile";
+        tree["loss_function"]["params"]["alpha"] = "0.2,0.8";
+        for (bool explicitDelta : {false, true}) {
+            if (explicitDelta) {
+                tree["loss_function"]["params"]["delta"] = "1e-6";
+            }
+            NCatboostOptions::TCatBoostOptions options(ETaskType::CPU);
+            options.Load(tree);
+            const auto error = BuildError(options, Nothing());
+            TVector<double> der(2);
+            error->CalcDersMulti({-1e-6f, 1e-6f}, 0, 1, &der, nullptr);
+            UNIT_ASSERT_VALUES_EQUAL(der, TVector<double>({0, 0}));
+            error->CalcDersMulti({-1e-6, 1e-6}, 0, 1, &der, nullptr);
+            UNIT_ASSERT_DOUBLES_EQUAL(der[0], 0.2, 1e-7);
+            UNIT_ASSERT_DOUBLES_EQUAL(der[1], -0.2, 1e-7);
+        }
+    }
+
+    Y_UNIT_TEST(TestMultiQuantileTrainingDimension) {
+        for (auto taskType : {ETaskType::CPU, ETaskType::GPU}) {
+            NJson::TJsonValue tree;
+            tree["task_type"] = ToString(taskType);
+            tree["loss_function"]["type"] = "MultiQuantile";
+            const TLabelConverter labelConverter;
+            NCatboostOptions::TCatBoostOptions options(taskType);
+            for (const TString& alpha : TVector<TString>{"", ",", "0.2", "0.2,0.8"}) {
+                if (!alpha.empty()) {
+                    tree["loss_function"]["params"]["alpha"] = alpha;
+                }
+                options.Load(tree);
+                if (alpha == "0.2,0.8") {
+                    UNIT_ASSERT_VALUES_EQUAL(GetApproxDimension(options, labelConverter, 1), 2);
+                } else {
+                    UNIT_ASSERT_EXCEPTION_CONTAINS(GetApproxDimension(options, labelConverter, 1), TCatBoostException, "at least two quantiles");
+                }
+            }
+        }
+    }
+
     Y_UNIT_TEST(TestRepeatableTrain) {
         const size_t TestDocCount = 1000;
         const ui32 FactorCount = 10;

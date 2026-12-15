@@ -199,8 +199,7 @@ THolder<IDerCalcer> BuildError(
             const auto badParam = FindIf(lossParams, [] (const auto& param) { return !EqualToOneOf(param.first, "alpha", "delta"); });
             CB_ENSURE(badParam == lossParams.end(), "Invalid loss description " << badParam->first);
             const auto alpha = NCatboostOptions::GetAlphaMultiQuantile(lossParams);
-            CB_ENSURE(alpha.size() >= 2, "Parameter alpha should contain at least two quantiles separated by comma");
-            double delta = lossParams.contains("delta") ? FromString<float>(lossParams.at("delta")) : 1e-6;
+            const double delta = NCatboostOptions::GetParamOrDefault(lossParams, "delta", 1e-6);
             return MakeHolder<TMultiQuantileError>(alpha, delta, isStoreExpApprox);
         }
         case ELossFunction::Expectile: {

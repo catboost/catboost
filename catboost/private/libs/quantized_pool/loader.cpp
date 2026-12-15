@@ -42,10 +42,8 @@ using NCB::TUnalignedArrayBuf;
 
 NCB::TCBQuantizedDataLoader::TCBQuantizedDataLoader(TDatasetLoaderPullArgs&& args)
     : ObjectCount(0) // inited later
-    , QuantizedPool(
-        std::forward<TQuantizedPool>(
-            LoadQuantizedPool(args.PoolPath, GetLoadParameters(args.CommonArgs.DatasetSubset))
-        )
+    , QuantizedPoolLoader(
+        GetProcessor<IQuantizedPoolLoader, const TPathWithScheme&>(args.PoolPath, args.PoolPath)
       )
     , PairsPath(args.CommonArgs.PairsFilePath)
     , GraphPath(args.CommonArgs.GraphFilePath)
@@ -56,6 +54,18 @@ NCB::TCBQuantizedDataLoader::TCBQuantizedDataLoader(TDatasetLoaderPullArgs&& arg
     , ObjectsOrder(args.CommonArgs.ObjectsOrder)
     , DatasetSubset(args.CommonArgs.DatasetSubset)
 {
+    CB_ENSURE(QuantizedPoolLoader, "Cannot load dataset because scheme " << args.PoolPath.Scheme << " is unsupported");
+    const auto loadParameters = GetLoadParameters(DatasetSubset);
+    QuantizedPoolChunkLoader = dynamic_cast<IQuantizedPoolChunkLoader*>(QuantizedPoolLoader.Get());
+    if (QuantizedPoolChunkLoader && QuantizedPoolChunkLoader->CanLoadInChunks(loadParameters)) {
+        QuantizedPool = QuantizedPoolChunkLoader->GetPoolMetaInfo();
+    } else {
+        QuantizedPoolChunkLoader = nullptr;
+        QuantizedPoolLoader->LoadQuantizedPool(loadParameters);
+        QuantizedPool = QuantizedPoolLoader->ExtractQuantizedPool();
+        QuantizedPoolLoader.Reset();
+    }
+
     CB_ENSURE(QuantizedPool.DocumentCount > 0, "Dataset has no samples");
     CB_ENSURE(
         QuantizedPool.DocumentCount <= (size_t)Max<ui32>(),
@@ -241,7 +251,7 @@ static void AssignUnaligned(const TConstArrayRef<ui8> unaligned, TVector<U>* dst
 }
 
 void NCB::TCBQuantizedDataLoader::AddQuantizedFeatureChunk(
-    const TQuantizedPool::TChunkDescription& chunk,
+    const TQuantizedPoolChunkRef& chunk,
     const size_t flatFeatureIdx,
     IQuantizedFeaturesDataVisitor* const visitor) const
 {
@@ -254,12 +264,12 @@ void NCB::TCBQuantizedDataLoader::AddQuantizedFeatureChunk(
     visitor->AddFloatFeaturePart(
         flatFeatureIdx,
         GetDatasetOffset(chunk),
-        chunk.Chunk->BitsPerDocument(),
+        chunk.BitsPerDocument,
         TMaybeOwningConstArrayHolder<ui8>::CreateNonOwning(quants));
 }
 
  void NCB::TCBQuantizedDataLoader::AddQuantizedCatFeatureChunk(
-    const TQuantizedPool::TChunkDescription& chunk,
+    const TQuantizedPoolChunkRef& chunk,
     const size_t flatFeatureIdx,
     IQuantizedFeaturesDataVisitor* const visitor) const
 {
@@ -272,12 +282,12 @@ void NCB::TCBQuantizedDataLoader::AddQuantizedFeatureChunk(
     visitor->AddCatFeaturePart(
         flatFeatureIdx,
         GetDatasetOffset(chunk),
-        chunk.Chunk->BitsPerDocument(),
+        chunk.BitsPerDocument,
         TMaybeOwningConstArrayHolder<ui8>::CreateNonOwning(quants));
 }
 
 void NCB::TCBQuantizedDataLoader::AddChunk(
-    const TQuantizedPool::TChunkDescription& chunk,
+    const TQuantizedPoolChunkRef& chunk,
     const EColumn columnType,
     const size_t* const targetIdx,
     const size_t* const flatFeatureIdx,
@@ -348,22 +358,22 @@ void NCB::TCBQuantizedDataLoader::AddChunk(
 }
 
 TConstArrayRef<ui8> NCB::TCBQuantizedDataLoader::ClipByDatasetSubset(
-    const TQuantizedPool::TChunkDescription& chunk) const
+    const TQuantizedPoolChunkRef& chunk) const
 {
-    const auto valueBytes = static_cast<size_t>(chunk.Chunk->BitsPerDocument() / CHAR_BIT);
+    const auto valueBytes = static_cast<size_t>(chunk.BitsPerDocument / CHAR_BIT);
     CB_ENSURE(valueBytes > 0, "Cannot read quantized pool with less than " << CHAR_BIT << " bits per value");
-    const auto documentCount = chunk.Chunk->Quants()->size() / valueBytes;
+    const auto documentCount = chunk.Quants.size() / valueBytes;
     const auto chunkStart = chunk.DocumentOffset;
     const auto chunkEnd = chunkStart + documentCount;
     const auto loadStart = DatasetSubset.Range.Begin;
     const auto loadEnd = DatasetSubset.Range.End;
     if (loadStart <= chunkStart && chunkStart < loadEnd) {
-        const auto* clippedStart = reinterpret_cast<const ui8*>(chunk.Chunk->Quants()->data());
+        const auto* clippedStart = chunk.Quants.data();
         const auto clippedSize = Min<ui64>(chunkEnd - chunkStart, loadEnd - chunkStart) * valueBytes;
         return MakeArrayRef(clippedStart, clippedSize);
     } else if (chunkStart < loadStart && loadStart < chunkEnd) {
         const auto* clippedStart
-            = reinterpret_cast<const ui8*>(chunk.Chunk->Quants()->data())
+            = chunk.Quants.data()
                 + (loadStart - chunkStart) * valueBytes;
         const auto clippedSize = Min<ui64>(chunkEnd - loadStart, loadEnd - loadStart) * valueBytes;
         return MakeArrayRef(clippedStart, clippedSize);
@@ -374,9 +384,9 @@ TConstArrayRef<ui8> NCB::TCBQuantizedDataLoader::ClipByDatasetSubset(
     }
 }
 
-ui32 NCB::TCBQuantizedDataLoader::GetDatasetOffset(const TQuantizedPool::TChunkDescription& chunk) const {
-    const auto documentCount = chunk.Chunk->Quants()->size()
-         / static_cast<size_t>(chunk.Chunk->BitsPerDocument() / CHAR_BIT);
+ui32 NCB::TCBQuantizedDataLoader::GetDatasetOffset(const TQuantizedPoolChunkRef& chunk) const {
+    const auto documentCount = chunk.Quants.size()
+         / static_cast<size_t>(chunk.BitsPerDocument / CHAR_BIT);
     const auto chunkStart = chunk.DocumentOffset;
     const auto chunkEnd = chunkStart + documentCount;
     const auto loadStart = DatasetSubset.Range.Begin;
@@ -393,6 +403,51 @@ ui32 NCB::TCBQuantizedDataLoader::GetDatasetOffset(const TQuantizedPool::TChunkD
     }
 }
 
+void NCB::TCBQuantizedDataLoader::ProcessChunk(
+    const TQuantizedPoolChunkRef& chunk,
+    const TColumnIndexMaps& maps,
+    IQuantizedFeaturesDataVisitor* visitor) const
+{
+    const auto columnIdx = chunk.ColumnIndex;
+    const auto localIdx = chunk.LocalIndex;
+    const auto isStringColumn = QuantizedPool.HasStringColumns &&
+        (localIdx == QuantizedPool.StringDocIdLocalIndex ||
+         localIdx == QuantizedPool.StringGroupIdLocalIndex ||
+         localIdx == QuantizedPool.StringSubgroupIdLocalIndex);
+    if (isStringColumn) {
+        // Ignore string columns, they are only needed for fancy output for evaluation.
+        return;
+    }
+
+    const auto columnType = QuantizedPool.ColumnTypes[localIdx];
+    if (columnType == EColumn::SampleId) {
+        // Skip DocId columns presented in old pools.
+        return;
+    }
+
+    CB_ENSURE(
+        EqualToOneOf(columnType, EColumn::Num, EColumn::Baseline,
+        EColumn::Label, EColumn::Categ, EColumn::Weight,
+        EColumn::GroupWeight, EColumn::GroupId, EColumn::SubgroupId,
+        EColumn::Timestamp),
+        "Expected Num, Baseline, Label, Categ, Weight, GroupWeight, GroupId, Subgroupid, or Timestamp; got "
+        LabeledOutput(columnType, columnIdx));
+    if (!DatasetSubset.HasFeatures) {
+        CB_ENSURE(
+            columnType != EColumn::Num && columnType != EColumn::Categ,
+            "CollectChunks collected a feature chunk despite HasFeatures = false");
+    }
+
+    const auto* const flatFeatureIdx = maps.ColumnIdxToFlatIdx.FindPtr(columnIdx);
+    if (flatFeatureIdx && IsFeatureIgnored[*flatFeatureIdx]) {
+        return;
+    }
+
+    const auto* const baselineIdx = maps.ColumnIdxToBaselineIdx.FindPtr(columnIdx);
+    const auto* const targetIdx = maps.ColumnIdxToTargetIdx.FindPtr(columnIdx);
+    AddChunk(chunk, columnType, targetIdx, flatFeatureIdx, baselineIdx, visitor);
+}
+
 void NCB::TCBQuantizedDataLoader::Do(IQuantizedFeaturesDataVisitor* visitor) {
     visitor->Start(
         DataMetaInfo,
@@ -402,60 +457,55 @@ void NCB::TCBQuantizedDataLoader::Do(IQuantizedFeaturesDataVisitor* visitor) {
         QuantizationSchemaFromProto(QuantizedPool.QuantizationSchema),
         /*wholeColumns*/ false);
 
-    const auto columnIdxToTargetIdx = GetColumnIndexToTargetIndexMap(QuantizedPool);
-    const auto columnIdxToFlatIdx = GetColumnIndexToFlatIndexMap(QuantizedPool);
-    const auto columnIdxToBaselineIdx = GetColumnIndexToBaselineIndexMap(QuantizedPool);
-    const auto chunkRefs = GatherAndSortChunks(QuantizedPool);
+    const TColumnIndexMaps maps{
+        GetColumnIndexToFlatIndexMap(QuantizedPool),
+        GetColumnIndexToTargetIndexMap(QuantizedPool),
+        GetColumnIndexToBaselineIndexMap(QuantizedPool)
+    };
 
-    TSequentialChunkEvictor evictor(1ULL << 24);
-    CATBOOST_DEBUG_LOG << "Number of chunks to process " << chunkRefs.size() << Endl;
-    for (const auto chunkRef : chunkRefs) {
-        if (QuantizedPool.ChunkStorage.empty()) { // reading from mapped file
-            evictor.Push(chunkRef);
+    if (QuantizedPoolChunkLoader) {
+        ui64 chunkCount = 0;
+        ui64 chunkBytes = 0;
+        CATBOOST_INFO_LOG << "Loading quantized pool without intermediate chunk storage" << Endl;
+        QuantizedPoolChunkLoader->LoadInChunks(
+            GetLoadParameters(DatasetSubset),
+            [&](const TQuantizedPoolChunkRef& chunkRef) {
+                ProcessChunk(chunkRef, maps, visitor);
+                ++chunkCount;
+                chunkBytes += chunkRef.Quants.size();
+            }
+        );
+        CATBOOST_INFO_LOG
+            << "Processed " << chunkCount << " quantized pool chunks (" << chunkBytes
+            << " payload bytes) without intermediate chunk storage" << Endl;
+        QuantizedPoolChunkLoader = nullptr;
+        QuantizedPoolLoader.Reset();
+    } else {
+        const auto chunkRefs = GatherAndSortChunks(QuantizedPool);
+        TSequentialChunkEvictor evictor(1ULL << 24);
+        CATBOOST_DEBUG_LOG << "Number of chunks to process " << chunkRefs.size() << Endl;
+        for (const auto chunkRef : chunkRefs) {
+            if (QuantizedPool.ChunkStorage.empty()) { // reading from mapped file
+                evictor.Push(chunkRef);
+            }
+            Y_DEFER { evictor.MaybeEvict(); };
+            const auto& description = *chunkRef.Description;
+            const auto* chunk = description.Chunk;
+            ProcessChunk(
+                {
+                    chunkRef.ColumnIndex,
+                    chunkRef.LocalIndex,
+                    description.DocumentOffset,
+                    description.DocumentCount,
+                    static_cast<ui8>(chunk->BitsPerDocument()),
+                    MakeArrayRef(chunk->Quants()->data(), chunk->Quants()->size())
+                },
+                maps,
+                visitor
+            );
         }
-        Y_DEFER { evictor.MaybeEvict(); };
-
-        const auto columnIdx = chunkRef.ColumnIndex;
-        const auto localIdx = chunkRef.LocalIndex;
-        const auto isStringColumn = QuantizedPool.HasStringColumns &&
-            (localIdx == QuantizedPool.StringDocIdLocalIndex ||
-             localIdx == QuantizedPool.StringGroupIdLocalIndex ||
-             localIdx == QuantizedPool.StringSubgroupIdLocalIndex);
-        if (isStringColumn) {
-            // Ignore string columns, they are only needed for fancy output for evaluation.
-            continue;
-        }
-
-        const auto columnType = QuantizedPool.ColumnTypes[localIdx];
-        if (columnType == EColumn::SampleId) {
-            // Skip DocId columns presented in old pools.
-            continue;
-        }
-
-        CB_ENSURE(
-            EqualToOneOf(columnType, EColumn::Num, EColumn::Baseline,
-            EColumn::Label, EColumn::Categ, EColumn::Weight,
-            EColumn::GroupWeight, EColumn::GroupId, EColumn::SubgroupId,
-            EColumn::Timestamp),
-            "Expected Num, Baseline, Label, Categ, Weight, GroupWeight, GroupId, Subgroupid, or Timestamp; got "
-            LabeledOutput(columnType, columnIdx));
-        if (!DatasetSubset.HasFeatures) {
-            CB_ENSURE(
-                columnType != EColumn::Num && columnType != EColumn::Categ,
-                "CollectChunks collected a feature chunk despite HasFeatures = false");
-        }
-
-        const auto* const flatFeatureIdx = columnIdxToFlatIdx.FindPtr(columnIdx);
-        if (flatFeatureIdx && IsFeatureIgnored[*flatFeatureIdx]) {
-            continue;
-        }
-
-        const auto* const baselineIdx = columnIdxToBaselineIdx.FindPtr(columnIdx);
-        const auto* const targetIdx = columnIdxToTargetIdx.FindPtr(columnIdx);
-        AddChunk(*chunkRef.Description, columnType, targetIdx, flatFeatureIdx, baselineIdx, visitor);
+        evictor.MaybeEvict(true);
     }
-
-    evictor.MaybeEvict(true);
 
     QuantizedPool = TQuantizedPool(); // release memory
     SetGroupWeights(GroupWeightsPath, ObjectCount, DatasetSubset, visitor);
@@ -482,17 +532,22 @@ TAtomicSharedPtr<NCB::IQuantizedPoolLoader> NCB::TQuantizedPoolLoadersCache::Get
     auto& loadersCache = GetRef();
     TAtomicSharedPtr<IQuantizedPoolLoader> loader = nullptr;
     with_lock(loadersCache.Lock) {
-        CATBOOST_DEBUG_LOG << __PRETTY_FUNCTION__ << ": loaders cache size " << loadersCache.Cache.size() << Endl;
+        CATBOOST_DEBUG_LOG << __PRETTY_FUNCTION__ << ": loaders cache size "
+            << loadersCache.Cache.size() << Endl;
         const auto loaderKey = std::make_pair(pathWithScheme, loadSubset);
         if (!loadersCache.Cache.contains(loaderKey)) {
             loader = GetProcessor<IQuantizedPoolLoader, const TPathWithScheme&>(
                 pathWithScheme,
                 pathWithScheme).Release();
-            loadersCache.Cache[loaderKey] = loader;
+
             if (loadSubset.HasFeatures) {
                 TLoadQuantizedPoolParameters params{/*LockMemory=*/false, /*Precharge=*/false, loadSubset};
-                loader->LoadQuantizedPool(params);
+                const auto* chunkLoader = dynamic_cast<IQuantizedPoolChunkLoader*>(loader.Get());
+                if (!chunkLoader || !chunkLoader->CanLoadInChunks(params)) {
+                    loader->LoadQuantizedPool(params);
+                }
             }
+            loadersCache.Cache[loaderKey] = loader;
         }
         loader = loadersCache.Cache.at(loaderKey);
     }
@@ -511,7 +566,7 @@ void NCB::TQuantizedPoolLoadersCache::DropAllLoaders() {
     auto& loadersCache = GetRef();
     with_lock(loadersCache.Lock) {
         CATBOOST_DEBUG_LOG << __PRETTY_FUNCTION__ << ": loaders cache size " << loadersCache.Cache.size() << Endl;
-        for (auto& keyValue : loadersCache.Cache) {
+        for (const auto& keyValue : loadersCache.Cache) {
             CB_ENSURE(
                 keyValue.second.RefCount() <= 1,
                 "Loader for " << keyValue.first.first.Scheme << "://" << keyValue.first.first.Path

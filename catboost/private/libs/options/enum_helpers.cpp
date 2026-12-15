@@ -180,6 +180,7 @@ MakeRegister(LossInfos,
     ),
     Registree(MultiQuantile,
         EMetricAttribute::IsRegression
+        | EMetricAttribute::HasGpuImplementation
     ),
     Registree(Expectile,
         EMetricAttribute::IsRegression

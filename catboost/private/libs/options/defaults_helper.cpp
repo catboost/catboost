@@ -2,11 +2,21 @@
 
 #include "enums.h"
 #include "enum_helpers.h"
+#include "loss_description.h"
 
 #include <catboost/libs/logging/logging.h>
 
 #include <util/generic/set.h>
 
+
+// MultiQuantile is implemented on GPU for several quantiles only, a single one is computed on CPU
+static bool IsComputedOnGpu(const NCatboostOptions::TLossDescription& metric) {
+    const ELossFunction lossFunction = metric.GetLossFunction();
+    if (lossFunction == ELossFunction::MultiQuantile) {
+        return NCatboostOptions::GetAlphaMultiQuantile(metric.GetLossParamsMap()).size() > 1;
+    }
+    return HasGpuImplementation(lossFunction);
+}
 
 void UpdateMetricPeriodOption(
     const NCatboostOptions::TCatBoostOptions& trainOptions,
@@ -21,14 +31,14 @@ void UpdateMetricPeriodOption(
 
     const auto& metricOptions = trainOptions.MetricOptions;
     TSet<ELossFunction> cpuOnlyMetrics;
-    if (!HasGpuImplementation(metricOptions->EvalMetric->GetLossFunction())) {
+    if (!IsComputedOnGpu(metricOptions->EvalMetric.Get())) {
         cpuOnlyMetrics.insert(metricOptions->EvalMetric->GetLossFunction());
     }
-    if (!HasGpuImplementation(metricOptions->ObjectiveMetric->GetLossFunction())) {
+    if (!IsComputedOnGpu(metricOptions->ObjectiveMetric.Get())) {
         cpuOnlyMetrics.insert(metricOptions->ObjectiveMetric->GetLossFunction());
     }
     for (const auto& metric : metricOptions->CustomMetrics.Get()) {
-        if (!HasGpuImplementation(metric.GetLossFunction())) {
+        if (!IsComputedOnGpu(metric)) {
             cpuOnlyMetrics.insert(metric.GetLossFunction());
         }
     }

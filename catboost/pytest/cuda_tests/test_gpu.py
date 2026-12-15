@@ -1758,6 +1758,20 @@ def test_multilogloss_with_bow(loss_function):
     assert compare_fit_evals_with_precision(cpu_eval_path, gpu_eval_path, rtol=1e-6, atol=1e-6)
 
 
+def calc_saved_model_predictions(model_path, pool_path, cd_path):
+    calc_path = yatest.common.test_output_path('calc.eval')
+    calc_cmd = (
+        CATBOOST_PATH,
+        'calc',
+        '--input-path', pool_path,
+        '--column-description', cd_path,
+        '-m', model_path,
+        '--output-path', calc_path,
+    )
+    yatest.common.execute(calc_cmd)
+    return np.loadtxt(calc_path, delimiter='\t', skiprows=1)[:, 1:]
+
+
 def test_multirmse():
     fit_params = (
         '--loss-function', 'MultiRMSE',
@@ -1805,6 +1819,134 @@ def test_multirmse_with_cat_features():
     execute_catboost_fit('CPU', fit_params + ('--eval-file', cpu_eval_path))
     fit_catboost_gpu(fit_params + ('--eval-file', gpu_eval_path))
     assert compare_fit_evals_with_precision(cpu_eval_path, gpu_eval_path, rtol=1e-6, atol=1e-6)
+
+
+def test_multirmse_saved_model_without_boost_from_average():
+    eval_path = yatest.common.test_output_path('test.eval')
+    model_path = yatest.common.test_output_path('model.bin')
+
+    fit_params = (
+        '--loss-function', 'MultiRMSE',
+        '--learning-rate', '0.03',
+        '-f', data_file('multiregression', 'train'),
+        '-t', data_file('multiregression', 'test'),
+        '--column-description', data_file('multiregression', 'train.cd'),
+        '--boosting-type', 'Plain',
+        '--boost-from-average', 'False',
+        '-i', '10',
+        '-T', '4',
+        '--use-best-model', 'false',
+        '--eval-file', eval_path,
+        '-m', model_path,
+    )
+
+    fit_params += NO_RANDOM_PARAMS
+
+    fit_catboost_gpu(fit_params)
+
+    # eval file columns: SampleId, a prediction per target, a label per target
+    evals = np.loadtxt(eval_path, delimiter='\t', skiprows=1)
+    target_count = (evals.shape[1] - 1) // 2
+    assert target_count > 1
+
+    calc_predictions = calc_saved_model_predictions(
+        model_path,
+        data_file('multiregression', 'test'),
+        data_file('multiregression', 'train.cd'))
+    assert calc_predictions.shape == (evals.shape[0], target_count)
+    assert np.allclose(calc_predictions, evals[:, 1:1 + target_count], rtol=1e-4, atol=1e-5)
+
+
+@pytest.mark.parametrize('boost_from_average', ['True', 'False'])
+@pytest.mark.parametrize('leaf_estimation_method', ['Exact', 'Gradient'])
+def test_multiquantile(leaf_estimation_method, boost_from_average):
+    alphas = np.array([0.2, 0.5, 0.8])
+
+    learn_error_path = yatest.common.test_output_path('learn_error.tsv')
+    test_error_path = yatest.common.test_output_path('test_error.tsv')
+    eval_path = yatest.common.test_output_path('test.eval')
+    model_path = yatest.common.test_output_path('model.bin')
+
+    fit_params = (
+        '--loss-function', 'MultiQuantile:alpha=' + ','.join(str(alpha) for alpha in alphas),
+        '--learning-rate', '0.03',
+        '-f', data_file('querywise', 'train'),
+        '-t', data_file('querywise', 'test'),
+        '--column-description', data_file('querywise', 'train.cd'),
+        '--boosting-type', 'Plain',
+        '--leaf-estimation-method', leaf_estimation_method,
+        '--boost-from-average', boost_from_average,
+        '-i', '10',
+        '-T', '4',
+        '--use-best-model', 'false',
+        '--learn-err-log', learn_error_path,
+        '--test-err-log', test_error_path,
+        '--eval-file', eval_path,
+        '-m', model_path,
+    )
+
+    fit_params += NO_RANDOM_PARAMS
+
+    fit_catboost_gpu(fit_params)
+
+    learn_errors = np.loadtxt(learn_error_path, delimiter='\t', skiprows=1)[:, 1]
+    assert learn_errors[-1] < learn_errors[0]
+
+    # eval file columns: SampleId, a prediction per quantile, Label
+    evals = np.loadtxt(eval_path, delimiter='\t', skiprows=1)
+    assert evals.shape[1] == len(alphas) + 2
+    residuals = evals[:, -1:] - evals[:, 1:-1]
+    expected_error = np.mean(np.where(residuals > 0, alphas * residuals, (alphas - 1) * residuals))
+    reported_error = np.loadtxt(test_error_path, delimiter='\t', skiprows=1)[-1, 1]
+    assert np.isclose(reported_error, expected_error, rtol=1e-4)
+
+    # the saved model must give every quantile the training process reported
+    calc_predictions = calc_saved_model_predictions(
+        model_path,
+        data_file('querywise', 'test'),
+        data_file('querywise', 'train.cd'))
+    assert calc_predictions.shape == (evals.shape[0], len(alphas))
+    assert np.allclose(calc_predictions, evals[:, 1:-1], rtol=1e-4, atol=1e-5)
+
+
+def test_multiquantile_metric_with_single_quantile():
+    alpha = 0.3
+    delta = 0.005
+    metric = 'MultiQuantile:alpha={};delta={}'.format(alpha, delta)
+
+    test_error_path = yatest.common.test_output_path('test_error.tsv')
+    eval_path = yatest.common.test_output_path('test.eval')
+
+    fit_params = (
+        '--loss-function', 'Quantile:alpha={}'.format(alpha),
+        '--custom-metric', metric,
+        '--learning-rate', '0.03',
+        '-f', data_file('querywise', 'train'),
+        '-t', data_file('querywise', 'test'),
+        '--column-description', data_file('querywise', 'train.cd'),
+        '--boosting-type', 'Plain',
+        '-i', '10',
+        '-T', '4',
+        '--use-best-model', 'false',
+        '--test-err-log', test_error_path,
+        '--eval-file', eval_path,
+    )
+
+    fit_params += NO_RANDOM_PARAMS
+
+    fit_catboost_gpu(fit_params)
+
+    # a single quantile is evaluated on CPU, where delta shrinks every residual towards zero
+    evals = np.loadtxt(eval_path, delimiter='\t', skiprows=1)
+    residuals = evals[:, -1] - evals[:, 1]
+    shrunk_residuals = np.maximum(np.abs(residuals) - delta, 0)
+    expected_error = np.mean(np.where(residuals > 0, alpha, 1 - alpha) * shrunk_residuals)
+
+    with open(test_error_path, encoding='utf-8') as test_error_file:
+        header = test_error_file.readline().rstrip('\n').split('\t')
+    metric_column = [name.startswith('MultiQuantile') for name in header].index(True)
+    reported_error = np.loadtxt(test_error_path, delimiter='\t', skiprows=1)[-1, metric_column]
+    assert np.isclose(reported_error, expected_error, rtol=1e-4)
 
 
 @pytest.mark.parametrize('loss_function', MULTICLASS_LOSSES)

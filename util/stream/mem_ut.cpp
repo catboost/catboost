@@ -3,6 +3,26 @@
 #include <library/cpp/testing/unittest/registar.h>
 
 Y_UNIT_TEST_SUITE(TestMemIO) {
+    Y_UNIT_TEST(ReadCharSharesPositionWithBlockReads) {
+        TMemoryInput memory("a\0bc", 4);
+        IInputStream& in = memory;
+        IZeroCopyInput& zeroCopy = memory;
+        char c;
+        UNIT_ASSERT(in.ReadChar(c));
+        UNIT_ASSERT_VALUES_EQUAL(c, 'a');
+        UNIT_ASSERT_VALUES_EQUAL(memory.Avail(), 3);
+        UNIT_ASSERT(zeroCopy.ReadChar(c));
+        UNIT_ASSERT_VALUES_EQUAL(c, '\0');
+        UNIT_ASSERT_VALUES_EQUAL(in.Read(&c, 1), 1);
+        UNIT_ASSERT_VALUES_EQUAL(c, 'b');
+        UNIT_ASSERT(memory.ReadChar(c));
+        UNIT_ASSERT_VALUES_EQUAL(c, 'c');
+        UNIT_ASSERT(memory.Exhausted());
+        UNIT_ASSERT(!zeroCopy.ReadChar(c));
+        UNIT_ASSERT(!in.ReadChar(c));
+        UNIT_ASSERT_VALUES_EQUAL(c, 'c');
+    }
+
     Y_UNIT_TEST(TestReadTo) {
         TString s("0123456789abc");
         TMemoryInput in(s);
