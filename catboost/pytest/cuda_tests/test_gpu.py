@@ -3628,6 +3628,25 @@ def test_mvs_bootstrap(boosting_type, loss_function):
     return [local_canonical_file(ref_eval_path)]
 
 
+def test_mvs_nonsymmetric_quantized_pool():
+    train_pool = 'quantized://' + data_file('quantized_adult', 'train.qbin')
+    test_pool = 'quantized://' + data_file('quantized_adult', 'test.qbin')
+    model = yatest.common.test_output_path('model.cbm')
+    gpu_eval = yatest.common.test_output_path('gpu.tsv')
+    cpu_eval = yatest.common.test_output_path('cpu.tsv')
+    fit_catboost_gpu((
+        '-f', train_pool, '-t', test_pool, '-m', model,
+        '--eval-file', gpu_eval, '--output-columns', 'RawFormulaVal',
+        '--loss-function', 'Logloss', '--grow-policy', 'Depthwise',
+        '--boosting-type', 'Plain', '--bootstrap-type', 'MVS', '--subsample', '0.5',
+        '--iterations', '10', '--depth', '4', '--thread-count', '2',
+    ))
+    apply_catboost(model, test_pool, None, cpu_eval, output_columns=['RawFormulaVal'])
+    expected = np.loadtxt(gpu_eval, skiprows=1)
+    assert np.ptp(expected) > 0
+    np.testing.assert_allclose(np.loadtxt(cpu_eval, skiprows=1), expected, atol=1e-5, rtol=1e-5)
+
+
 # MVS needs derivatives before sampling non-symmetric trees.
 @pytest.mark.parametrize('grow_policy', NONSYMMETRIC + ['Region'])
 @pytest.mark.parametrize('loss_function', ['Logloss', 'RMSE'])
