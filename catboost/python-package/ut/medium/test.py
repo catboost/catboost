@@ -13011,7 +13011,7 @@ def test_onnx_ctr_invalid_category(value):
         get_cat_feature_hash(value)
 
 
-@pytest.mark.parametrize('loss', ['MultiClass', 'MultiRMSE', 'MultiLogloss'])
+@pytest.mark.parametrize('loss', ['MultiClass', 'MultiRMSE', 'MultiLogloss', 'MultiQuantile:alpha=0.2,0.8'])
 def test_onnx_ctr_rejects_multiple_targets(loss):
     x = np.array([['a'], ['b'], ['c']] * 15)
     y = np.array([0, 1, 2] * 15)
