@@ -268,7 +268,10 @@ leaves with several estimation iterations and backtracking; Cosine and L2
 scores; depth 1 to 16. Deep trees keep a bounded number of histogram slots and
 run their last levels in tiles of leaves, which changes memory use but not
 results. Numeric features may have more than 255 borders: like CUDA, such a
-feature is stored as several byte columns of up to 255 borders each.
+feature is stored as several byte columns of up to 255 borders each. Columns
+with two bins (bag-of-words tokens of text features, binary features) are
+stored one bit per value, and only their set bits are added to the
+histograms.
 
 `grow_policy="Lossguide"` (up to 16384 leaves) grows each tree leaf by leaf:
 the leaf with the best split is split next, the histogram of the smaller child
@@ -360,17 +363,21 @@ structure and a sweep of options, about 2,800 runs) on Metal, on CUDA
 - Defaults that differ: with categorical features the general engine keeps
   `max_ctr_complexity=1` unless it is set, while the fast engine uses CatBoost's
   default of 4.
-- Slower than CUDA: the full-matrix pairwise objectives (PairLogitPairwise,
-  YetiRankPairwise, QueryCrossEntropy) train correctly but take roughly 1.5 to
-  4 times as long as on an RTX 3080. Their split search sorts the pairs by
-  parent-leaf pair once per tree level and reduces every candidate from that
-  order (`CATBOOST_METAL_PAIRWISE_SORTED_TILES=1` restores the earlier
-  per-candidate-tile sort, which gives the same results about ten times
-  slower). Their cost also grows in proportion to the number of borders,
-  because every candidate split is reduced over all pairs, and CUDA's barely
-  grows. The 1.5 to 4 times above is for the default 32 borders; PairLogitPairwise
-  with `border_count=1024` measured 169 s against 3.2 s on the RTX 3080 for
-  40 trees (YetiRankPairwise 94 s against 4.0 s).
+- PairLogitPairwise and YetiRankPairwise read their split candidates from
+  per-column pair histograms: every pair is added once per feature column
+  (exact integer sums, so results do not depend on thread order), and all
+  candidates of the column come from prefix sums. On a 34058-row ranking test
+  set, 40 trees of depth 6 with the default 32 borders take 1.5 s for either
+  objective (RTX 3080: 2.2 s and 3.3 s). With `border_count=1024` they take
+  about 21 s against 3.2 s and 4.0 s on the RTX 3080: the per-candidate matrix
+  solve remains. `CATBOOST_METAL_PAIRWISE_HISTOGRAMS=0` restores the
+  per-candidate reduction (same models, 4 to 8 times slower), and
+  `CATBOOST_METAL_PAIRWISE_SORTED_TILES=1` the original per-tile sort. The
+  histograms use a scratch buffer of 64 MiB, at most 384 MiB; a feature
+  column that needs more at a deep level falls back to the per-candidate
+  reduction for that level.
+- Slower than CUDA: QueryCrossEntropy, whose candidates are still reduced
+  one by one (roughly 1.5 to 4 times the RTX 3080 time).
 - Also slower than CUDA and the CPU: Ordered boosting combined with CTR
   feature combinations (`max_ctr_complexity` above 1), which rebuilds its
   permutation histories on every appended combination.

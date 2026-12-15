@@ -32,7 +32,7 @@ namespace NCBMetalFast {
     };
 
     struct TBlockDesc {
-        uint32_t Bits = 8;                 // 4 or 8 bits per feature
+        uint32_t Bits = 8;                 // 1 (two bins), 4 or 8 bits per feature
         uint32_t Features = 0;
         std::vector<uint32_t> BinCounts;   // per feature, <= 1 << Bits
         std::vector<uint8_t> OneHot;       // per feature: equality splits

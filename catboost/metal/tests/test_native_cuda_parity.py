@@ -231,8 +231,17 @@ score = x[:, 0] + .5 * x[:, 1] + (x[:, 5] == 1) + rng.normal(size=rows) * .5
 y = (score > np.quantile(score, .6)).astype(np.float32)
 groups = np.arange(rows) // group
 train = Pool(x[:2400], y[:2400], group_id=groups[:2400]); test = Pool(x[2400:], y[2400:], group_id=groups[2400:])
-model = CatBoostRanker(task_type="GPU", loss_function=sys.argv[1], iterations=12, depth=int(sys.argv[2]), border_count=32,
-                       bootstrap_type="No", random_seed=3, verbose=0, allow_writing_files=False).fit(train, eval_set=test)
+extra = json.loads(sys.argv[3]) if len(sys.argv) > 3 else {}
+cats = extra.pop("cat_features", None)
+if cats:
+    import pandas as pd
+    frame = pd.DataFrame(x); frame[5] = frame[5].astype(int).astype(str)
+    train = Pool(frame[:2400], y[:2400], group_id=groups[:2400], cat_features=cats)
+    test = Pool(frame[2400:], y[2400:], group_id=groups[2400:], cat_features=cats)
+settings = dict(task_type="GPU", loss_function=sys.argv[1], iterations=12, depth=int(sys.argv[2]), border_count=32,
+                bootstrap_type="No", random_seed=3, verbose=0, allow_writing_files=False)
+settings.update(extra)
+model = CatBoostRanker(**settings).fit(train, eval_set=test)
 print(json.dumps(np.asarray(model.get_test_eval()).ravel().tolist()))
 """
 
@@ -255,6 +264,42 @@ def test_direct_pairwise_candidate_reduction_matches_the_sorted_tiles(loss, dept
     direct, reference = run(False), run(True)
     assert np.isfinite(direct).all() and np.ptp(direct) > 0
     np.testing.assert_allclose(direct, reference, rtol=2e-4, atol=2e-4)
+
+
+@pytest.mark.parametrize("loss,depth,extra", [
+    ("PairLogitPairwise", 6, {}),
+    ("PairLogitPairwise", 8, {"border_count": 254, "iterations": 4}),
+    ("PairLogitPairwise", 5, {"border_count": 700, "iterations": 6}),
+    ("PairLogitPairwise", 5, {"leaf_estimation_method": "Gradient", "score_function": "L2"}),
+    ("PairLogitPairwise", 5, {"cat_features": [5], "one_hot_max_size": 8}),
+    ("PairLogitPairwise", 5, {"cat_features": [5], "one_hot_max_size": 2}),
+    ("PairLogitPairwise", 5, {"bootstrap_type": "Bernoulli", "subsample": 0.7}),
+    ("YetiRankPairwise", 5, {}),
+    ("YetiRankPairwise", 6, {"border_count": 254, "iterations": 6}),
+    ("YetiRankPairwise", 4, {"cat_features": [5], "one_hot_max_size": 8}),
+], ids=lambda value: value if isinstance(value, str) else str(value).replace(" ", ""))
+def test_pairwise_histogram_search_matches_the_direct_reduction(loss, depth, extra):
+    """Split candidates are read from per-column pair histograms (every pair is
+    visited once per feature column instead of once per candidate). The sums
+    are the same edges in the same cells, so the models must agree with the
+    per-candidate reduction: numeric and one-hot splits, both score kinds,
+    sampled pairs, generated pairs with negative gradients, deep levels, and
+    features sliced into several 255-border columns."""
+    import json
+    import subprocess
+    import sys
+
+    def run(histograms):
+        env = dict(os.environ, CATBOOST_METAL_PAIRWISE_HISTOGRAMS="1" if histograms else "0")
+        out = subprocess.run([sys.executable, "-c", _PAIRWISE_SCRIPT, loss, str(depth), json.dumps(extra)], env=env,
+                             capture_output=True, text=True, timeout=900)
+        assert out.returncode == 0, out.stderr[-2000:]
+        return np.asarray(json.loads(out.stdout.strip().splitlines()[-1]))
+
+    histogram, direct = run(True), run(False)
+    assert np.isfinite(histogram).all() and np.ptp(histogram) > 0
+    np.testing.assert_allclose(histogram, direct, rtol=2e-4, atol=2e-4)
+    np.testing.assert_array_equal(histogram, run(True))      # and it is reproducible
 
 
 @pytest.mark.parametrize("loss", ["PairLogitPairwise", "YetiRankPairwise"])

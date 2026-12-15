@@ -41,6 +41,14 @@ kernel void Hist(const device uint* data [[buffer(0)]],
                  uint3 local [[thread_position_in_threadgroup]],
                  uint3 group [[threadgroup_position_in_grid]]) {
     threadgroup atomic_int h[2 * LCELLS];
+#if BITS == 1
+    // Two-bin features: only set bits are added, and bin 0 is the group's
+    // total minus bin 1. Sparse columns (bag-of-words tokens) cost what their
+    // set bits cost.
+    threadgroup atomic_int total[2];
+    if (local.x < 2) atomic_store_explicit(total + local.x, 0, memory_order_relaxed);
+    int total_g = 0, total_w = 0;
+#endif
     const uint tid = local.x;
     for (uint c = tid; c < 2 * LCELLS; c += TG) atomic_store_explicit(h + c, 0, memory_order_relaxed);
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -52,6 +60,18 @@ kernel void Hist(const device uint* data [[buffer(0)]],
         const int g = gw[2 * row], wt = gw[2 * row + 1];
         const ulong r = p.remap ? remap[row] : row;
         const ulong base = r * p.words + w0;
+#if BITS == 1
+        total_g += g; total_w += wt;
+        for (uint j = 0; j < wcount; ++j) {
+            uint word = data[base + j];
+            while (word) {
+                const uint c = 2 * (((j * FPW + ctz(word)) << 1) + 1u);
+                word &= word - 1u;
+                atomic_fetch_add_explicit(h + c, g, memory_order_relaxed);
+                atomic_fetch_add_explicit(h + c + 1, wt, memory_order_relaxed);
+            }
+        }
+#else
         for (uint j = 0; j < wcount; ++j) {
             const uint word = data[base + j];
             for (uint k = 0; k < FPW; ++k) {
@@ -61,7 +81,12 @@ kernel void Hist(const device uint* data [[buffer(0)]],
                 atomic_fetch_add_explicit(h + c + 1, wt, memory_order_relaxed);
             }
         }
+#endif
     }
+#if BITS == 1
+    atomic_fetch_add_explicit(total, total_g, memory_order_relaxed);
+    atomic_fetch_add_explicit(total + 1, total_w, memory_order_relaxed);
+#endif
     threadgroup_barrier(mem_flags::mem_threadgroup);
     const ulong slot_base = ulong(job.slot) * p.cells;
     for (uint c = tid; c < LCELLS; c += TG) {
@@ -71,8 +96,20 @@ kernel void Hist(const device uint* data [[buffer(0)]],
         const uint bin = c & MASK;
         if (bin >= offsets[f + 1] - off) continue;
         const ulong cell = (slot_base + off + bin) * 2;
+#if BITS == 1
+        const uint set = 2 * (c | 1u);
+        int sum_g = atomic_load_explicit(h + set, memory_order_relaxed);
+        int sum_w = atomic_load_explicit(h + set + 1, memory_order_relaxed);
+        if (!bin) {
+            sum_g = atomic_load_explicit(total, memory_order_relaxed) - sum_g;
+            sum_w = atomic_load_explicit(total + 1, memory_order_relaxed) - sum_w;
+        }
+        hist[cell] = float(sum_g) * p.gscale;
+        hist[cell + 1] = float(sum_w) * p.wscale;
+#else
         hist[cell] = float(atomic_load_explicit(h + 2 * c, memory_order_relaxed)) * p.gscale;
         hist[cell + 1] = float(atomic_load_explicit(h + 2 * c + 1, memory_order_relaxed)) * p.wscale;
+#endif
     }
 }
 
@@ -246,12 +283,14 @@ public:
         Queue = [Device newCommandQueue];
         Hist8 = Compile(@"Hist", 8, 1, false);
         Hist4 = Compile(@"Hist", 4, 4, false);
+        Hist1 = Compile(@"Hist", 1, 8, false);
         ReduceKernel = Compile(@"Reduce", 8, 1, true);
         SiblingKernel = Compile(@"Sibling", 8, 1, true);
         ScorePartialKernel = Compile(@"ScorePartial", 8, 1, true);
         ScoreFinalKernel = Compile(@"ScoreFinal", 8, 1, true);
         Libraries.clear();
-        if (Hist8.maxTotalThreadsPerThreadgroup < ThreadsPerGroup || Hist4.maxTotalThreadsPerThreadgroup < ThreadsPerGroup) {
+        if (Hist8.maxTotalThreadsPerThreadgroup < ThreadsPerGroup || Hist4.maxTotalThreadsPerThreadgroup < ThreadsPerGroup
+            || Hist1.maxTotalThreadsPerThreadgroup < ThreadsPerGroup) {
             throw std::runtime_error("This Metal device cannot run the histogram kernel's threadgroup size");
         }
         Scratch = 2 * (rows / TileRows) + 4;
@@ -337,7 +376,9 @@ public:
     uint32_t ScratchSlots() const override { return Scratch; }
 
     uint32_t AddBlock(const TBlockDesc& desc, uint32_t dataBufferId) override {
-        if (desc.Bits != 4 && desc.Bits != 8) throw std::runtime_error("Metal fast blocks use 4 or 8 bits per feature");
+        if (desc.Bits != 1 && desc.Bits != 4 && desc.Bits != 8) {
+            throw std::runtime_error("Metal fast blocks use 1, 4 or 8 bits per feature");
+        }
         uint32_t index = 0;
         while (index < Blocks.size() && Blocks[index].Live) ++index;
         if (index == Blocks.size()) Blocks.emplace_back();
@@ -345,7 +386,7 @@ public:
         block = TBlock();
         block.Desc = desc;
         block.Words = WordsPerRow(desc.Features, desc.Bits);
-        block.WordsPerGroup = desc.Bits == 4 ? 4 : 1;
+        block.WordsPerGroup = desc.Bits == 1 ? 8 : desc.Bits == 4 ? 4 : 1;
         block.Data = dataBufferId;
         try {
             auto* offsets = static_cast<uint32_t*>(NewBuffer(uint64_t(desc.Features + 1) * 4, &block.Offsets));
@@ -417,7 +458,7 @@ public:
                                      uint32_t(block.Desc.Remapped), params.Leaves / 2, 0, 0,
                                      params.GradientScale, params.WeightScale, wmin, 4.0e-7f};
                     if (jobs) {
-                        [encoder setComputePipelineState:block.Desc.Bits == 4 ? Hist4 : Hist8];
+                        [encoder setComputePipelineState:block.Desc.Bits == 1 ? Hist1 : block.Desc.Bits == 4 ? Hist4 : Hist8];
                         [encoder setBuffer:Buffers.at(block.Data) offset:0 atIndex:0];
                         [encoder setBuffer:Buffers.at(GwId) offset:0 atIndex:1];
                         [encoder setBuffer:Buffers.at(RowIndexId) offset:0 atIndex:2];
@@ -491,7 +532,7 @@ public:
                 THistParams h = {Rows, block.Words, block.Desc.Features, block.Cells,
                                  uint32_t(block.Desc.Remapped), 0, 0, 0,
                                  gradientScale, weightScale, 0.5f * weightScale, 4.0e-7f};
-                [encoder setComputePipelineState:block.Desc.Bits == 4 ? Hist4 : Hist8];
+                [encoder setComputePipelineState:block.Desc.Bits == 1 ? Hist1 : block.Desc.Bits == 4 ? Hist4 : Hist8];
                 [encoder setBuffer:Buffers.at(block.Data) offset:0 atIndex:0];
                 [encoder setBuffer:Buffers.at(GwId) offset:0 atIndex:1];
                 [encoder setBuffer:Buffers.at(RowIndexId) offset:0 atIndex:2];
@@ -577,7 +618,7 @@ private:
     uint32_t Rows, MaxLeaves;
     id<MTLDevice> Device;
     id<MTLCommandQueue> Queue;
-    id<MTLComputePipelineState> Hist8, Hist4, ReduceKernel, SiblingKernel, ScorePartialKernel, ScoreFinalKernel;
+    id<MTLComputePipelineState> Hist8, Hist4, Hist1, ReduceKernel, SiblingKernel, ScorePartialKernel, ScoreFinalKernel;
     std::unordered_map<uint32_t, id<MTLBuffer>> Buffers;
     std::map<int, id<MTLLibrary>> Libraries;
     std::map<uint64_t, std::vector<std::pair<id<MTLBuffer>, uint64_t>>> Pool;

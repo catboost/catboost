@@ -10,6 +10,7 @@ import os
 import platform
 
 import numpy as np
+import pandas as pd
 import pytest
 from catboost import CatBoostClassifier, CatBoostRegressor, Pool
 
@@ -599,3 +600,47 @@ def test_more_than_255_borders_per_feature(extra):
             assert borders[position] == pytest.approx(border, rel=1e-6, abs=1e-7)
             beyond += position >= 255
     assert beyond > 10
+
+
+def _two_bin_problem(columns, density, seed=17):
+    """Numeric features that only take the values 0 and 1 (stored one bit each)
+    beside ordinary numeric and one two-category feature."""
+    rng = np.random.default_rng(seed)
+    rows = 6000
+    binary = (rng.random(size=(rows, columns)) < density).astype(np.float32)
+    dense = rng.normal(size=(rows, 3)).astype(np.float32)
+    weights = rng.normal(size=columns) * (rng.random(columns) < .1)
+    y = binary @ weights + dense[:, 0] + .5 * dense[:, 1] * binary[:, 0] + rng.normal(size=rows) * .1
+    frame = pd.DataFrame(np.hstack([binary, dense]), columns=[f"b{i}" for i in range(columns)] + ["d0", "d1", "d2"])
+    frame["flag"] = np.where(binary[:, 1] > 0, "yes", "no")
+    split = 4800
+    return (Pool(frame[:split], y[:split], cat_features=["flag"]), Pool(frame[split:], y[split:], cat_features=["flag"]))
+
+
+@pytest.mark.parametrize("columns,density,extra", [
+    (5, .5, {}),
+    (40, .3, {}),
+    (300, .04, {}),                       # more than one 256-feature word group
+    (300, .04, {"depth": 9}),             # leaf-tiled deep levels
+    (70, .1, {"grow_policy": "Lossguide", "max_leaves": 31}),
+    (70, .1, {"bootstrap_type": "Bernoulli", "subsample": .7}),
+    (33, .97, {}),                        # mostly set bits
+], ids=lambda value: str(value).replace(" ", ""))
+def test_two_bin_columns_match_cpu(columns, density, extra):
+    """Two-bin columns are packed one bit per value and only their set bits are
+    added to the histograms (bin 0 is the leaf total minus bin 1). The trained
+    model must match CPU training on the same data as closely as byte columns do."""
+    train, test = _two_bin_problem(columns, density)
+    settings = dict(iterations=40, depth=6, learning_rate=.15, random_seed=1, verbose=False, allow_writing_files=False,
+                    random_strength=0, bootstrap_type="No", one_hot_max_size=4, border_count=32)
+    settings.update(extra)
+    gpu = CatBoostRegressor(task_type="GPU", **settings).fit(train, eval_set=test, use_best_model=False)
+    cpu = CatBoostRegressor(task_type="CPU", thread_count=4, **settings).fit(train, eval_set=test, use_best_model=False)
+    assert _is_fast(gpu)
+    _check_applied(gpu, test)
+    if "subsample" in extra or "grow_policy" in extra:
+        assert _final(gpu) < _final(cpu) * 1.1 + 1e-3
+    else:
+        np.testing.assert_allclose(_final(gpu), _final(cpu), rtol=2e-3, atol=2e-4)
+    again = CatBoostRegressor(task_type="GPU", **settings).fit(train, eval_set=test, use_best_model=False)
+    np.testing.assert_array_equal(np.asarray(gpu.get_test_eval()), np.asarray(again.get_test_eval()))

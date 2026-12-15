@@ -1004,23 +1004,25 @@ namespace {
             for (ui32 test = 0; test < Data.Test.size(); ++test) body(*Data.Test[test]->ObjectsData, EvalOffsets[test]);
         }
 
-        // Packs row-space columns into 4-bit and 8-bit blocks. A block is one data
+        // Packs row-space columns into 1-bit (two-bin columns: bag-of-words tokens,
+        // binary features), 4-bit and 8-bit blocks. A block is one data
         // buffer and one histogram buffer, so wide data is split into as many blocks
         // as the device's buffer limit requires.
         void PackColumns(const TVector<std::pair<TColumn, const TVector<ui8>*>>& columns, TVector<TBlock>* out) {
             ui64 limit = Gpu->MaxBufferLength();
             if (const TString bytes = GetEnv("CATBOOST_METAL_FAST_MAX_BLOCK_BYTES")) limit = Min(limit, FromString<ui64>(bytes));
             const ui64 slots = ui64(HistSlots) + Gpu->ScratchSlots();
-            for (int wide = 0; wide < 2; ++wide) {
-                const ui32 perWord = wide ? 4 : 8;
-                const ui64 histPerColumn = slots * (wide ? 256 : 16) * 8;
+            for (int width = 0; width < 3; ++width) {
+                const ui32 bits = width == 0 ? 1 : width == 1 ? 4 : 8;
+                const ui32 perWord = 32 / bits;
+                const ui64 histPerColumn = slots * (ui64(1) << bits) * 8;
                 const ui64 byData = Max<ui64>(1, limit / (AllRows * sizeof(ui32))) * perWord;
                 const ui64 maxColumns = Max<ui64>(perWord, Min(byData, Max<ui64>(1, limit / histPerColumn)));
                 TBlock block;
                 TVector<const TVector<ui8>*> values;
                 auto flush = [&]() {
                     if (block.Columns.empty()) return;
-                    block.Bits = wide ? 8 : 4;
+                    block.Bits = bits;
                     AllocateBlock(&block);
                     ParallelRanges(Executor, AllRows, 16384, [&](ui64 begin, ui64 end, ui32) {
                         std::memset(block.Data + begin * block.Words, 0, (end - begin) * block.Words * sizeof(ui32));
@@ -1034,7 +1036,7 @@ namespace {
                     values.clear();
                 };
                 for (const auto& [column, source] : columns) {
-                    if ((column.Bins > 16) != bool(wide)) continue;
+                    if ((column.Bins <= 2 ? 0 : column.Bins <= 16 ? 1 : 2) != width) continue;
                     block.Columns.push_back(column);
                     values.push_back(source);
                     if (block.Columns.size() >= maxColumns) flush();

@@ -127,6 +127,183 @@ kernel void ReducePairwiseCandidateCellsDirect(const device uint* offsets [[buff
     }
 }
 
+// ---- Histogram reduction ---------------------------------------------------
+// The direct reduction above reads every pair once per candidate. For a block
+// of consecutive feature columns this path reads every pair once per column
+// instead: each pair adds its gradient and mass to per-(column, parent cell)
+// histograms keyed by the smaller and the larger of its two bins, and every
+// candidate of the column is then read from prefix sums.
+//
+// Sums are exact 64-bit integers (two's complement; generated pairs can carry
+// a negative gradient): the statistics are quantized against the largest
+// magnitude, to 2^-37 of it or finer, so the result does not depend on the
+// order in which threads add (plain float atomics would).
+struct PairwiseHistogramParams {
+    uint rows, pairs, parent_leaves, candidates;
+    uint features, first_candidate, leaf_method, feature_base;
+    uint block_features, bins, quant_bit, reserved;
+};
+// Histogram kinds, per pair with bins (a, b) of its winner and loser:
+//   0: a > b, keyed by b      1: a > b, keyed by a
+//   2: a < b, keyed by a      3: a < b, keyed by b      4: a == b
+inline ulong PairHistogramQuantize(float value, uint maximum_bits, uint quant_bit) {
+    const uint bits = as_type<uint>(value);
+    uint exponent = (bits >> 23) & 255u, mantissa = bits & 0x7FFFFFu;
+    if (exponent) mantissa |= 0x800000u; else exponent = 1u;
+    const uint top = max((maximum_bits >> 23) & 255u, 1u);
+    const int shift = int(quant_bit) - 23 - int(top - min(exponent, top));
+    const ulong magnitude = shift >= 0 ? ulong(mantissa) << uint(shift)
+        : shift < -25 ? 0ul : ulong((mantissa + (1u << uint(-shift - 1))) >> uint(-shift));
+    return (bits >> 31) ? ~magnitude + 1ul : magnitude;
+}
+inline void PairHistogramAdd(device atomic_uint* cell, ulong value) {
+    if (!value) return;
+    const uint low = uint(value & 0xFFFFFFFFul);
+    uint high = uint(value >> 32);
+    const uint old = atomic_fetch_add_explicit(cell, low, memory_order_relaxed);
+    if (old > ~low) ++high;
+    if (high) atomic_fetch_add_explicit(cell + 1, high, memory_order_relaxed);
+}
+inline ulong PairHistogramRead(const device uint* cell) {
+    return ulong(cell[0]) | (ulong(cell[1]) << 32);
+}
+// value * 2^scale as a compensated (high, low) pair.
+inline float2 PairHistogramToFloat(ulong sum, int scale) {
+    const bool negative = (sum >> 63) != 0ul;
+    const ulong value = negative ? ~sum + 1ul : sum;
+    float high = 0.0f, low = 0.0f;
+    for (int piece = 3; piece >= 0; --piece) {
+        const float term = ldexp(float(uint((value >> uint(16 * piece)) & 0xFFFFul)), 16 * piece + scale);
+        const float sum = high + term;
+        const float virtual_term = sum - high;
+        const float error = (high - (sum - virtual_term)) + (term - virtual_term) + low;
+        high = sum + error;
+        low = error - (high - sum);
+    }
+    return negative ? float2(-high, -low) : float2(high, low);
+}
+
+kernel void ReducePairwiseEdgeMaximum(const device float4* edges [[buffer(0)]],
+    device atomic_uint* maximum [[buffer(1)]], constant PairwiseHistogramParams& p [[buffer(2)]],
+    uint edge [[thread_position_in_grid]]) {
+    if (edge >= p.pairs) return;
+    const float3 value = edges[edge].xyz;
+    // Non-negative floats order like their bit patterns; NaN and infinity
+    // sort above every finite value and are reported by the candidates.
+    const uint bits = max(as_type<uint>(abs(value.x)), max(as_type<uint>(abs(value.y)), as_type<uint>(abs(value.z))));
+    if (bits > atomic_load_explicit(maximum, memory_order_relaxed))
+        atomic_fetch_max_explicit(maximum, bits, memory_order_relaxed);
+}
+
+// Dispatch block_features * pairs threads.
+kernel void AccumulatePairwiseHistogram(const device uchar* bins [[buffer(0)]],
+    const device uint* leaf_ids [[buffer(1)]], const device uint* winners [[buffer(2)]],
+    const device uint* losers [[buffer(3)]], const device float4* edges [[buffer(4)]],
+    device atomic_uint* histogram [[buffer(5)]], const device uint* maximum [[buffer(6)]],
+    constant PairwiseHistogramParams& p [[buffer(7)]], uint index [[thread_position_in_grid]]) {
+    const uint slot = index / p.pairs, edge = index % p.pairs;
+    if (slot >= p.block_features) return;
+    const float4 statistic = edges[edge];
+    const float mass = p.leaf_method == 1 ? statistic.z : statistic.y;
+    const ulong gradient_value = PairHistogramQuantize(statistic.x, maximum[0], p.quant_bit);
+    const ulong mass_value = PairHistogramQuantize(mass, maximum[0], p.quant_bit);
+    if (!gradient_value && !mass_value) return;
+    const uint a = winners[edge], b = losers[edge];
+    if (a >= p.rows || b >= p.rows) return;
+    const uint left_parent = leaf_ids[a], right_parent = leaf_ids[b];
+    if (left_parent >= p.parent_leaves || right_parent >= p.parent_leaves) return;
+    const uint cells = p.parent_leaves * p.parent_leaves;
+    const device uchar* column = bins + ulong(p.feature_base + slot) * p.rows;
+    const uint av = min(uint(column[a]), p.bins - 1), bv = min(uint(column[b]), p.bins - 1);
+    const ulong base = (ulong(slot) * cells + left_parent * p.parent_leaves + right_parent) * 5ul;
+    if (av == bv) {
+        device atomic_uint* cell = histogram + ((base + 4ul) * p.bins + av) * 4ul;
+        PairHistogramAdd(cell, gradient_value); PairHistogramAdd(cell + 2, mass_value);
+        return;
+    }
+    const uint first_kind = av > bv ? 0u : 2u;            // keyed by the smaller bin
+    device atomic_uint* smaller = histogram + ((base + first_kind) * p.bins + min(av, bv)) * 4ul;
+    device atomic_uint* larger = histogram + ((base + first_kind + 1ul) * p.bins + max(av, bv)) * 4ul;
+    PairHistogramAdd(smaller, gradient_value); PairHistogramAdd(smaller + 2, mass_value);
+    PairHistogramAdd(larger, gradient_value); PairHistogramAdd(larger + 2, mass_value);
+}
+
+// Dispatch block_features * parent_leaves^2 * 5 threads: running sums over bins.
+kernel void PrefixPairwiseHistogram(device uint* histogram [[buffer(0)]],
+    constant PairwiseHistogramParams& p [[buffer(1)]], uint row [[thread_position_in_grid]]) {
+    if (row >= p.block_features * p.parent_leaves * p.parent_leaves * 5u) return;
+    device uint* values = histogram + ulong(row) * p.bins * 4ul;
+    ulong gradient = 0ul, mass = 0ul;
+    for (uint bin = 0; bin < p.bins; ++bin) {
+        gradient += PairHistogramRead(values + 4 * bin);
+        mass += PairHistogramRead(values + 4 * bin + 2);
+        values[4 * bin] = uint(gradient & 0xFFFFFFFFul); values[4 * bin + 1] = uint(gradient >> 32);
+        values[4 * bin + 2] = uint(mass & 0xFFFFFFFFul); values[4 * bin + 3] = uint(mass >> 32);
+    }
+}
+
+// Dispatch candidates * parent_leaves^2 threads; writes the same child cells
+// as ReducePairwiseCandidateCellsDirect.
+kernel void ReadPairwiseCandidateCells(const device uint* histogram [[buffer(0)]],
+    device float4* cells [[buffer(1)]], const device uint* features [[buffer(2)]],
+    const device uint* borders [[buffer(3)]], const device uchar* types [[buffer(4)]],
+    device atomic_uint* status [[buffer(5)]], const device uint* maximum [[buffer(6)]],
+    constant PairwiseHistogramParams& p [[buffer(7)]], uint index [[thread_position_in_grid]]) {
+    const uint parent_cells = p.parent_leaves * p.parent_leaves;
+    if (index >= p.candidates * parent_cells) return;
+    const uint candidate = index / parent_cells, parent_cell = index % parent_cells;
+    const uint left_parent = parent_cell / p.parent_leaves, right_parent = parent_cell % p.parent_leaves;
+    const uint leaves = 2 * p.parent_leaves;
+    const uint feature = features[p.first_candidate + candidate];
+    const uint border = borders[p.first_candidate + candidate];
+    const uint type = types[p.first_candidate + candidate];
+    const uint top = (maximum[0] >> 23) & 255u;
+    const bool valid = feature < p.features && feature >= p.feature_base
+        && feature - p.feature_base < p.block_features && border + 1 < p.bins && type <= 1 && top != 255u;
+    if (!valid && !parent_cell) atomic_fetch_or_explicit(status + candidate, 1u, memory_order_relaxed);
+    ulong sums[4][2];
+    for (uint child = 0; child < 4; ++child) { sums[child][0] = 0ul; sums[child][1] = 0ul; }
+    if (valid) {
+        const device uint* rows = histogram
+            + (ulong(feature - p.feature_base) * parent_cells + parent_cell) * 5ul * p.bins * 4ul;
+        const uint last = p.bins - 1;
+        for (uint part = 0; part < 2; ++part) {
+            ulong at[5], before[5], total[5];
+            for (uint kind = 0; kind < 5; ++kind) {
+                const device uint* row = rows + ulong(kind) * p.bins * 4ul + 2 * part;
+                at[kind] = PairHistogramRead(row + 4 * border);
+                before[kind] = border ? PairHistogramRead(row + 4 * (border - 1)) : 0ul;
+                total[kind] = PairHistogramRead(row + 4 * last);
+            }
+            if (type == 0) {
+                // child bit set = the object's bin is above the border
+                sums[0][part] = at[1] + at[3] + at[4];
+                sums[1][part] = at[2] - at[3];
+                sums[2][part] = at[0] - at[1];
+                sums[3][part] = (total[0] - at[0]) + (total[2] - at[2]) + (total[4] - at[4]);
+            } else {
+                // child bit set = the object's bin differs from the value
+                sums[0][part] = at[4] - before[4];
+                sums[1][part] = (at[1] - before[1]) + (at[2] - before[2]);
+                sums[2][part] = (at[0] - before[0]) + (at[3] - before[3]);
+                sums[3][part] = (total[0] + total[2] + total[4]) - sums[0][part] - sums[1][part] - sums[2][part];
+            }
+        }
+        if (left_parent == right_parent) {      // both ends in one child leaf
+            sums[0][0] = 0ul; sums[0][1] = 0ul; sums[3][0] = 0ul; sums[3][1] = 0ul;
+        }
+    }
+    const int scale = int(max(top, 1u)) - int(p.quant_bit) - 127;
+    for (uint child = 0; child < 4; ++child) {
+        const float2 gradient = PairHistogramToFloat(sums[child][0], scale);
+        const float2 mass = PairHistogramToFloat(sums[child][1], scale);
+        const uint cell = candidate * leaves * leaves + (2 * left_parent + child / 2) * leaves
+            + 2 * right_parent + child % 2;
+        cells[2 * cell] = float4(gradient.x, mass.x, mass.x, 0.0f);
+        cells[2 * cell + 1] = float4(gradient.y, mass.y, mass.y, 0.0f);
+    }
+}
+
 kernel void BuildPairwiseCandidateOffsets(const device uint* keys [[buffer(0)]],
     device uint* offsets [[buffer(1)]], constant PairwiseCandidateParams& p [[buffer(2)]],
     uint cell [[thread_position_in_grid]]) {
