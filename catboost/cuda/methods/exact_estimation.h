@@ -83,7 +83,6 @@ namespace NKernelHost {
         ui32 BinCount;
         TCudaBufferPtr<float> Point;
         float Alpha;
-        ui32 BinarySearchIterations;
 
     public:
         TComputeWeightedQuantileWithBinarySearchKernel() = default;
@@ -94,8 +93,7 @@ namespace NKernelHost {
                                                        TCudaBufferPtr<const ui32> offsets,
                                                        ui32 binCount,
                                                        TCudaBufferPtr<float> point,
-                                                       float alpha,
-                                                       ui32 binarySearchIterations)
+                                                       float alpha)
                 : Targets(targets)
                 , WeightsPrefixSum(weightsPrefixSum)
                 , NeedWeights(needWeights)
@@ -103,23 +101,20 @@ namespace NKernelHost {
                 , BinCount(binCount)
                 , Point(point)
                 , Alpha(alpha)
-                , BinarySearchIterations(binarySearchIterations)
         {
         }
 
-        Y_SAVELOAD_DEFINE(Targets, WeightsPrefixSum, NeedWeights, Offsets, Point, BinCount, BinarySearchIterations, Alpha);
+        Y_SAVELOAD_DEFINE(Targets, WeightsPrefixSum, NeedWeights, Offsets, Point, BinCount, Alpha);
 
         void Run(const TCudaStream& stream) const {
             NKernel::ComputeWeightedQuantileWithBinarySearch(Targets.Get(),
                                                              WeightsPrefixSum.Get(),
-                                                             Targets.Size(),
                                                              NeedWeights.Get(),
                                                              Offsets.Get(),
                                                              Offsets.Get() + 1,
                                                              BinCount,
                                                              Point.Get(),
                                                              Alpha,
-                                                             BinarySearchIterations,
                                                              stream.GetStream());
         }
     };
@@ -157,7 +152,7 @@ namespace NKernelHost {
 template <class TMapping>
 inline void ComputeNeedWeights(TCudaBuffer<float, TMapping>& targets,
                                TCudaBuffer<float, TMapping>& weights,
-                               TCudaBuffer<ui32, TMapping>& offsets,
+                               const TCudaBuffer<ui32, TMapping>& offsets,
                                TCudaBuffer<float, TMapping>* needWeights,
                                float alpha,
                                ui32 stream = 0) {
@@ -182,10 +177,9 @@ inline void CalculateQuantileWithBinarySearch(const TCudaBuffer<float, TDataMapp
                                               ui32 binCount,
                                               TCudaBuffer<float, TPointMapping>* point,
                                               float alpha,
-                                              ui32 binarySearchIterations,
                                               ui32 stream = 0) {
     using TKernel = NKernelHost::TComputeWeightedQuantileWithBinarySearchKernel;
-    LaunchKernels<TKernel>(targets.NonEmptyDevices(), stream, targets, weightsPrefixSum, needWeights, offsets, binCount, point, alpha, binarySearchIterations);
+    LaunchKernels<TKernel>(targets.NonEmptyDevices(), stream, targets, weightsPrefixSum, needWeights, offsets, binCount, point, alpha);
 }
 
 template <class TMapping>

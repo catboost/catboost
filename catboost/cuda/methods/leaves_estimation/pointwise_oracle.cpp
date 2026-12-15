@@ -201,7 +201,39 @@ namespace NCatboostCuda {
         }
     }
 
+    // The exact optimum of MultiQuantile is the exact optimum of Quantile taken in every approx dimension with its own alpha
+    TVector<float> TBinOptimizedOracle::EstimateExactMultiQuantile() {
+        auto values = TStripeBuffer<float>::CopyMapping(Bins);
+        auto weights = TStripeBuffer<float>::CopyMapping(Bins);
+
+        const auto alpha = NCatboostOptions::GetAlphaMultiQuantile(LeavesEstimationConfig.LossDescription.GetLossParamsMap());
+        const ui32 approxDim = SingleBinDim();
+        const size_t size = static_cast<size_t>(BinCount) * approxDim;
+        auto results = TSingleBuffer<float>::Create(NCudaLib::TSingleMapping(0, size));
+        const auto order = PrepareQuantileLeafOrder(Bins, BinCount);
+        for (ui32 dim = 0; dim < approxDim; ++dim) {
+            DerCalcer->ComputeExactValue(Cursor.AsConstBuf().ColumnView(dim), &values, &weights);
+            const size_t offset = static_cast<size_t>(dim) * BinCount;
+            auto slice = results.SliceView(TSlice(offset, offset + BinCount));
+            ComputeWeightedQuantile(order, values, weights, alpha.at(dim), slice);
+        }
+
+        TVector<float> byQuantile;
+        results.Read(byQuantile);
+        TVector<float> point(size);
+        for (size_t bin = 0; bin < BinCount; ++bin) {
+            for (size_t dim = 0; dim < approxDim; ++dim) {
+                point[bin * approxDim + dim] = byQuantile[dim * BinCount + bin];
+            }
+        }
+        return point;
+    }
+
     TVector<float> TBinOptimizedOracle::EstimateExact() {
+        if (LeavesEstimationConfig.LossDescription.GetLossFunction() == ELossFunction::MultiQuantile) {
+            return EstimateExactMultiQuantile();
+        }
+
         auto values = TStripeBuffer<float>::CopyMapping(Bins);
         auto weights = TStripeBuffer<float>::CopyMapping(Bins);
         DerCalcer->ComputeExactValue(Cursor.AsConstBuf(), &values, &weights);

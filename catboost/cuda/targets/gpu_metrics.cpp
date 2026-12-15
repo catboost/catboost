@@ -300,6 +300,25 @@ namespace NCatboostCuda {
                     const double sum = ReadReduce(tmp)[0];
                     return MakeSimpleAdditiveStatistic(-sum, totalWeight);
                 }
+                case ELossFunction::MultiQuantile: {
+                    const auto& gpuAlpha = cache->Cache(*this, 0, [&] {
+                        const auto alpha = NCatboostOptions::GetAlphaMultiQuantile(params);
+                        auto buffer = TMirrorBuffer<float>::Create(NCudaLib::TMirrorMapping(alpha.size()));
+                        buffer.Write(TVector<float>(alpha.begin(), alpha.end()));
+                        return buffer;
+                    });
+                    auto tmp = TVec::Create(cursor.GetMapping().RepeatOnAllDevices(1));
+                    ApproximateMultiQuantile(
+                        target,
+                        weights,
+                        cursor,
+                        gpuAlpha.AsConstBuf(),
+                        &tmp,
+                        (TVec*)nullptr);
+                    const double sum = ReadReduce(tmp)[0];
+                    // the CPU metric is averaged over quantiles as well as over objects
+                    return MakeSimpleAdditiveStatistic(-sum, totalWeight * gpuAlpha.GetObjectsSlice().Size());
+                }
                 case ELossFunction::MCC: {
                     return BuildConfusionMatrixAtPoint(target, weights, cursor, NumClasses, cache);
                 }
@@ -580,9 +599,10 @@ namespace NCatboostCuda {
         const bool isMultiLabel = IsMultiLabelObjective(targetObjective);
         const bool isRMSEWithUncertainty = targetObjective == ELossFunction::RMSEWithUncertainty;
         const bool isMultiRMSE = targetObjective == ELossFunction::MultiRMSE;
+        const bool isMultiQuantile = targetObjective == ELossFunction::MultiQuantile;
         if (isMulticlass || isMultiLabel || isRMSEWithUncertainty || isMultiRMSE) {
             CB_ENSURE(approxDim > 1, "Error: Approx dimension equal to 1 for multidimensional output");
-        } else {
+        } else if (!isMultiQuantile) {
             CB_ENSURE(approxDim == 1, "Error: non-multidimensional output dim should be equal to 1");
         }
 
@@ -685,6 +705,16 @@ namespace NCatboostCuda {
                 result.emplace_back(new TTargetFallbackMetric(metricDescription, approxDim));
                 break;
             }
+            case ELossFunction::MultiQuantile:
+                if (approxDim > 1) {
+                    CB_ENSURE(
+                        NCatboostOptions::GetParamOrDefault(metricDescription, "delta", 1e-6) == 1e-6,
+                        "MultiQuantile on GPU supports only delta=1e-6");
+                    result.emplace_back(new TGpuPointwiseMetric(metricDescription, approxDim));
+                    break;
+                }
+                // The CPU metric also supports non-default delta for a single quantile.
+                [[fallthrough]];
             default: {
                 CB_ENSURE(approxDim == 1, "Error: can't use CPU for unknown multiclass metric");
                 THolder<IGpuMetric> metric = MakeHolder<TCpuFallbackMetric>(metricDescription, approxDim);

@@ -414,6 +414,56 @@ def test_save_model_multiregression(niter):
     assert _check_data(pred1, pred2)
 
 
+@pytest.mark.parametrize('loss', ['MultiQuantile', 'MultiQuantile:alpha=0.2', 'MultiQuantile:alpha=,'])
+def test_multiquantile_rejects_too_few_quantiles(task_type, loss, tmp_path):
+    borders = tmp_path / 'borders.tsv'
+    borders.write_bytes(b'previous result')
+    model = CatBoostRegressor(loss_function=loss, task_type=task_type, devices='0', iterations=1, output_borders=str(borders))
+    with pytest.raises(CatBoostError, match='Parameter alpha should contain at least two quantiles separated by comma'):
+        model.fit([[0], [1]], [0, 1])
+    assert borders.read_bytes() == b'previous result'
+
+
+def test_multiquantile_single_quantile_metric(task_type):
+    features, labels = [[0], [1], [2], [3]], [1, 3, 5, 7]
+    metric = 'MultiQuantile:alpha=0.2'
+    model = CatBoostRegressor(loss_function='RMSE', eval_metric=metric, iterations=1, task_type=task_type, devices='0')
+    model.fit(features, labels, eval_set=(features, labels))
+    residual = labels - model.predict(features)
+    expected = np.mean(np.maximum(residual - 1e-6, 0) * 0.2 + np.maximum(-residual - 1e-6, 0) * 0.8)
+    np.testing.assert_allclose(model.get_evals_result()['validation'][metric][-1], expected, atol=1e-6)
+
+
+@pytest.mark.parametrize('loss', ['MultiQuantile:alpha=0.2,0.5,0.8', 'MultiQuantile:alpha=0.2,0.5,0.8;delta=1e-6'])
+def test_multiquantile_predictions(task_type, loss):
+    features = np.repeat([[0], [1]], 11, axis=0)
+    labels = np.concatenate((np.arange(-11, 0), np.arange(1, 12)))
+    model = CatBoostRegressor(
+        loss_function=loss,
+        iterations=1,
+        depth=1,
+        learning_rate=1,
+        leaf_estimation_method='Exact',
+        boost_from_average=False,
+        bootstrap_type='No',
+        task_type=task_type,
+        gpu_ram_part=TEST_GPU_RAM_PART,
+        devices='0',
+    )
+    model.fit(features, labels)
+
+    predictions = model.predict(features)
+    expected = np.repeat([[-9, -6, -3], [3, 6, 9]], 11, axis=0)
+    assert predictions.shape == expected.shape
+    np.testing.assert_allclose(predictions, expected, rtol=0, atol=2e-6)
+
+    output_model_path = test_output_path(OUTPUT_MODEL_PATH)
+    model.save_model(output_model_path)
+    loaded_model = CatBoostRegressor()
+    loaded_model.load_model(output_model_path)
+    assert np.allclose(loaded_model.predict(features), predictions)
+
+
 def test_load_file():
     assert _check_shape(Pool(TRAIN_FILE, column_description=CD_FILE), 101, 17)
 

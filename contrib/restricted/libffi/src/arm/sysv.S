@@ -401,6 +401,9 @@ ARM_FUNC_END(ffi_closure_VFP_alt)
  * - load the data address in a register
  * - restore the stack pointer to what it was when the trampoline was invoked.
  */
+#ifdef __ELF__
+	.pushsection .text.libffi_trampoline_code_table,"ax",%progbits
+#endif
 	.align	ARM_TRAMP_MAP_SHIFT
 ARM_FUNC_START(trampoline_code_table)
 	.rept	ARM_TRAMP_MAP_SIZE / ARM_TRAMP_SIZE
@@ -412,6 +415,9 @@ ARM_FUNC_START(trampoline_code_table)
 	.endr
 ARM_FUNC_END(trampoline_code_table)
 	.align	ARM_TRAMP_MAP_SHIFT
+#ifdef __ELF__
+	.popsection
+#endif
 #endif /* FFI_EXEC_STATIC_TRAMP */
 
 #endif /* FFI_CLOSURES */

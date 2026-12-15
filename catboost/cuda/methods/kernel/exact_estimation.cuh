@@ -22,14 +22,12 @@ namespace NKernel {
 
     void ComputeWeightedQuantileWithBinarySearch(const float* targets,
                                                  const float* weightsPrefixSum,
-                                                 ui32 objectsCount,
                                                  const float* needWeights,
                                                  const ui32* beginOffsets,
                                                  const ui32* endOffsets,
                                                  ui32 binCount,
                                                  float* point,
                                                  float alpha,
-                                                 ui32 binarySearchIterations,
                                                  TCudaStream stream);
 
     void MakeEndOfBinsFlags(const ui32* beginOffsets,
