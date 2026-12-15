@@ -5216,6 +5216,17 @@ def check_shap_nonsymmetric_additivity(task_type, grow_policy, loss_function, sh
     prediction = model.predict(pool, prediction_type='RawFormulaVal')
     np.testing.assert_allclose(shap_values.sum(axis=-1), prediction, rtol=1e-10, atol=1e-10)
 
+    if loss_function in ('MultiRMSE', 'MultiClass'):
+        cbm_path = test_output_path('shap_model.cbm')
+        model.save_model(cbm_path)
+        restored = CatBoost().load_model(cbm_path)
+        restored_prediction = restored.predict(pool, prediction_type='RawFormulaVal')
+        output_count = target.shape[1] if loss_function == 'MultiRMSE' else len(np.unique(target))
+        assert restored_prediction.shape == (len(features), output_count)
+        np.testing.assert_allclose(restored_prediction, prediction, rtol=1e-10, atol=1e-10)
+        restored_shap = restored.get_feature_importance(pool, type='ShapValues', shap_calc_type=shap_calc_type)
+        np.testing.assert_allclose(restored_shap.sum(axis=-1), restored_prediction, rtol=1e-10, atol=1e-10)
+
     # JSON import represents terminal children as separate nodes. The feature
     # contributions must be independent of this internal representation.
     model_path = test_output_path('shap_model.json')
@@ -5253,6 +5264,7 @@ def test_shap_nonsymmetric_additivity(task_type, grow_policy, loss_function, sha
 @pytest.mark.parametrize('grow_policy', NONSYMMETRIC)
 @pytest.mark.parametrize('shap_calc_type', ['Regular', 'Approximate'])
 def test_shap_nonsymmetric_multirmse_additivity(grow_policy, shap_calc_type):
+    # GPU MultiRMSE training supports symmetric trees only.
     check_shap_nonsymmetric_additivity('CPU', grow_policy, 'MultiRMSE', shap_calc_type)
 
 
