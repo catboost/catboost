@@ -5,8 +5,6 @@
 #include <catboost/libs/helpers/exception.h>
 #include <catboost/private/libs/labels/helpers.h>
 #include <catboost/private/libs/options/enum_helpers.h>
-#include <catboost/private/libs/options/loss_description.h>
-#include <catboost/private/libs/options/class_label_options.h>
 
 #include <library/cpp/svnversion/svnversion.h>
 
@@ -101,19 +99,12 @@ void NCB::NOnnx::InitMetadata(
 
 
 static bool IsClassifierModel(const TFullModel& model) {
-    const bool hasMultipleOutputs = model.ModelTrees->GetDimensionsCount() > 1;
-    const auto lossName = model.GetLossFunctionName();
-    if (!lossName.empty()) {
-        const auto loss = ParseLossType(lossName);
-        CB_ENSURE(
-            !hasMultipleOutputs || !(IsRegressionObjective(loss) || IsMultiRegressionObjective(loss)),
-            "ONNX export does not support multi-output regression"
-        );
-        if (IsClassificationObjective(loss)) {
-            return true;
-        }
-    }
-    return hasMultipleOutputs;
+    const bool hasClassLabels = !model.GetModelClassLabels().empty();
+    CB_ENSURE(
+        hasClassLabels || model.GetDimensionsCount() == 1,
+        "ONNX export does not support multi-output regression. Multi-output classifiers require class information."
+    );
+    return hasClassLabels;
 }
 
 

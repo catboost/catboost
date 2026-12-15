@@ -1853,6 +1853,30 @@ def test_onnx_export_rejects_multioutput_regression(task_type, loss_function):
         model.save_model(test_output_path(OUTPUT_ONNX_MODEL_PATH), format='onnx')
 
 
+@pytest.mark.parametrize('class_count', [2, 3])
+def test_onnx_export_classifier_without_training_params(class_count):
+    ort = pytest.importorskip('onnxruntime')
+    features = np.arange(36, dtype=np.float32).reshape(-1, 1)
+    labels = np.array(['one', 'two', 'three'])[:class_count]
+    target = labels[np.arange(len(features)) % class_count]
+    model = CatBoostClassifier(iterations=4, depth=2, verbose=False).fit(features, target)
+    path = test_output_path('model.json')
+    model.save_model(path, format='json')
+    with open(path, encoding='utf-8') as f:
+        data = json.load(f)
+    del data['model_info']['params']
+    data['model_info'].pop('loss_function', None)
+    with open(path, 'w', encoding='utf-8') as f:
+        json.dump(data, f)
+
+    restored = CatBoost().load_model(path, format='json')
+    onnx_path = test_output_path(OUTPUT_ONNX_MODEL_PATH)
+    restored.save_model(onnx_path, format='onnx')
+    session = ort.InferenceSession(onnx_path, providers=['CPUExecutionProvider'])
+    predicted, _ = session.run(['label', 'probabilities'], {'features': features})
+    np.testing.assert_array_equal(predicted, model.predict(features).ravel())
+
+
 @pytest.mark.parametrize('boost_from_average', [False, True])
 def test_onnx_regression_output_shape(task_type, boost_from_average):
     onnx = pytest.importorskip('onnx')
