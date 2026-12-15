@@ -547,12 +547,10 @@ namespace NCB {
             }
         }
 
-        if (params->MetricOptions->EvalMetric.IsSet() && (srcData.Test.size() > 0)) {
-            CheckCompatibilityWithEvalMetric(
-                params->MetricOptions->EvalMetric,
-                *trainingData.Test.back(),
-                GetApproxDimension(*params, *labelConverter, trainingData.Test.back()->TargetData->GetTargetDimension())
-            );
+        const auto& data = trainingData.Test.empty() ? trainingData.Learn : trainingData.Test.back();
+        const auto approxDimension = GetApproxDimension(*params, *labelConverter, data->TargetData->GetTargetDimension());
+        if (params->MetricOptions->EvalMetric.IsSet() && !trainingData.Test.empty()) {
+            CheckCompatibilityWithEvalMetric(params->MetricOptions->EvalMetric, *data, approxDimension);
         }
 
 

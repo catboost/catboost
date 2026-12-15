@@ -21,6 +21,7 @@ target_link_libraries(json_options_ut PUBLIC
   yutil
   build-cow-off
   cpp-testing-unittest_main
+  catboost-libs-model
   private-libs-options
 )
 

@@ -74,11 +74,13 @@
 
   Tests will check `catboost` module for the `python` interpreter you run them with, so if you want to test `catboost` python package built from source [build and install it first](../installation/python-installation-method-build-from-source#installation).
 
-  1. Install [pytest](https://pytest.org/), [pandas](https://pypi.org/project/pandas/), [ipywidgets](https://pypi.org/project/ipywidgets/), [scikit-learn](https://pypi.org/project/scikit-learn/) and [polars](https://pypi.org/project/polars/) (version < 2.0)packages for the python interpreter you intend to use.
+  1. Install [pytest](https://pytest.org/), [pandas](https://pypi.org/project/pandas/), [ipywidgets](https://pypi.org/project/ipywidgets/), [scikit-learn](https://pypi.org/project/scikit-learn/) and [polars](https://pypi.org/project/polars/) packages for the python interpreter you intend to use.
     Optionally install [onnx](https://pypi.org/project/onnx/) and [onnxruntime](https://pypi.org/project/onnxruntime/) packages for more in-depth tests for [ONNX model format support](apply-onnx-ml.md).
     Optionally install [pytest-xdist](https://pytest-xdist.readthedocs.io/en/stable/) and [pytest-randomly](https://github.com/pytest-dev/pytest-randomly) to run tests in parallel (it will be faster).
 
       {% cut "Previous requirements" %}
+
+      Before revision [a97aa91](https://github.com/catboost/catboost/commit/a97aa916ed322b2c61df6f891fb5385e80e607cd) the supported `polars` versions were < 2.x.
 
       Before revision [3b719fe](https://github.com/catboost/catboost/commit/3b719fec2a55249b4f7b0c88ffa673ad984dd503), `onnx` and `onnxruntime` packages had not been used.
 
