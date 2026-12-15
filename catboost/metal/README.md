@@ -271,7 +271,11 @@ results. Numeric features may have more than 255 borders: like CUDA, such a
 feature is stored as several byte columns of up to 255 borders each. Columns
 with two bins (bag-of-words tokens of text features, binary features) are
 stored one bit per value, and only their set bits are added to the
-histograms.
+histograms. With CTR feature combinations, the next level's histograms of the
+existing columns run on the GPU while the CPU fills the new CTR columns, and
+each new block of columns is submitted as soon as it is filled
+(`CATBOOST_METAL_FAST_OVERLAP=0` runs the two one after the other; the model
+is the same either way).
 
 `grow_policy="Lossguide"` (up to 16384 leaves) grows each tree leaf by leaf:
 the leaf with the best split is split next, the histogram of the smaller child

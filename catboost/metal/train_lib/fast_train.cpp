@@ -43,6 +43,7 @@
 
 #include <atomic>
 #include <functional>
+#include <mutex>
 #include <queue>
 #include <util/system/info.h>
 #include <cmath>
@@ -150,6 +151,7 @@ namespace {
         i32 GpuId = -1;
         ui64 Serial = 0;           // identity that survives the block's memory being reused
         bool HasParent = false;
+        bool Launched = false;     // the coming level's GPU work is already submitted
         TVector<TColumn> Columns;
         const TVector<TCtrTask>* Tasks = nullptr;
 
@@ -684,6 +686,10 @@ namespace {
                 if (leaves <= HistSlots) {
                     bool needFull = false, needSmall = false;
                     for (TBlock* block : active) {
+                        if (block->Launched) {
+                            block->Launched = false;
+                            continue;
+                        }
                         if (block->HasParent && depth > 0) {
                             params.SmallBlocks.push_back(block->GpuId);
                             needSmall = true;
@@ -692,10 +698,21 @@ namespace {
                             needFull = true;
                         }
                     }
-                    if (needFull) BuildJobs(0, leaves, false, &params.FullJobs, &params.FullReduces);
-                    if (needSmall) BuildJobs(0, leaves, true, &params.SmallJobs, &params.SmallReduces);
+                    if (AheadReady) {
+                        // The job tables of this level were built when its first
+                        // blocks were submitted, and are in use.
+                        params.FullJobs = Ahead.FullJobs;
+                        params.FullReduces = Ahead.FullReduces;
+                        params.SmallJobs = Ahead.SmallJobs;
+                        params.SmallReduces = Ahead.SmallReduces;
+                    } else {
+                        if (needFull) BuildJobs(0, leaves, false, &params.FullJobs, &params.FullReduces);
+                        if (needSmall) BuildJobs(0, leaves, true, &params.SmallJobs, &params.SmallReduces);
+                    }
                     Times[1] += timer.PassedReset();
-                    Gpu->RunLevel(params);
+                    if (needFull || needSmall) Gpu->BeginLevel(params);
+                    Gpu->FinishLevels();
+                    AheadReady = false;
                     Times[2] += timer.PassedReset();
                 } else {
                     for (TBlock* block : active) params.FullBlocks.push_back(block->GpuId);
@@ -775,6 +792,22 @@ namespace {
                 Times[4] += timer.PassedReset();
                 if (Scheduler && depth + 1 < Depth) {
                     Scheduler->AddSplit(split);
+                    // The next level's histograms of the blocks that already exist do
+                    // not depend on the CTR columns generated now: they run on the GPU
+                    // while the CPU fills the new columns, and each batch of new
+                    // blocks follows as soon as it is filled.
+                    if (OverlapLevels && 2 * leaves <= HistSlots) {
+                        Ahead = params;
+                        Ahead.Leaves = 2 * leaves;
+                        Ahead.Seed = static_cast<ui32>(Mix64(seed + (depth + 1) * 7919));
+                        Ahead.FullBlocks.clear();
+                        Ahead.SmallBlocks.clear();
+                        Ahead.Accumulate = false;
+                        Ahead.Finalize = true;
+                        BuildJobs(0, Ahead.Leaves, false, &Ahead.FullJobs, &Ahead.FullReduces);
+                        BuildJobs(0, Ahead.Leaves, true, &Ahead.SmallJobs, &Ahead.SmallReduces);
+                        AheadReady = true;
+                    }
                     UpdateTreePacks(order.data(), &active);
                 }
                 Times[5] += timer.PassedReset();
@@ -1107,7 +1140,8 @@ namespace {
         // Builds every column of a set of projections that share one base grouping. The
         // projections are spread over one block per worker so each worker streams
         // through its own buffer.
-        void GeneratePack(TVector<TCtrTask>&& tasks, const ui32* groups, ui64 groupCount, ui32 permutation, TPack* pack) {
+        void GeneratePack(TVector<TCtrTask>&& tasks, const ui32* groups, ui64 groupCount, ui32 permutation, TPack* pack,
+                          bool registerBlocks = false, const std::function<void(ui32)>* ready = nullptr) {
             pack->Tasks = std::move(tasks);
             if (pack->Tasks.empty()) return;
             // Small blocks (about BlockWords words per row): each is filled by one thread
@@ -1163,6 +1197,7 @@ namespace {
                 }
                 block.Bits = wide ? 8 : 4;
                 AllocateBlock(&block);
+                if (registerBlocks) RegisterBlock(&block);
             }
             THPTimer timer;
             TPackKeys keys;
@@ -1200,8 +1235,18 @@ namespace {
             const auto& indexes = CatIndexes[permutation];
             const auto& posValues = PosValues[permutation];
             Detail[0] += timer.PassedReset();
+            // Each block is handed over (to the GPU) by the worker that fills its
+            // last unit, while the other blocks are still being filled.
+            TVector<std::atomic<ui32>> remaining(blocks);
+            for (auto& count : remaining) count.store(0, std::memory_order_relaxed);
+            for (const auto& unit : units) remaining[unit.Block].fetch_add(1, std::memory_order_relaxed);
+            std::mutex handover;
             DynamicFor(Executor, units.size(), [&](int u) {
                 FillCtrBlock(units[u].Tasks, units[u].FirstColumn, keys, indexes, posValues, direct, &pack->Blocks[units[u].Block]);
+                if (ready && remaining[units[u].Block].fetch_sub(1, std::memory_order_acq_rel) == 1) {
+                    std::lock_guard<std::mutex> guard(handover);
+                    (*ready)(units[u].Block);
+                }
             });
             Detail[1] += timer.PassedReset();
             Detail[3] += 1;
@@ -2526,6 +2571,18 @@ namespace {
             *groupCount = count;
         }
 
+        // Submits the coming level's GPU work of blocks whose data is complete.
+        void LaunchAhead(const TVector<TBlock*>& blocks) {
+            if (!AheadReady) return;
+            TLevelParams params = Ahead;
+            for (TBlock* block : blocks) {
+                if (block->Launched) continue;
+                (block->HasParent ? params.SmallBlocks : params.FullBlocks).push_back(block->GpuId);
+                block->Launched = true;
+            }
+            if (!params.SmallBlocks.empty() || !params.FullBlocks.empty()) Gpu->BeginLevel(params);
+        }
+
         // Reconciles the generated packs with the scheduler's active tensors.
         void UpdateTreePacks(const ui32* order, TVector<TBlock*>* active) {
             const auto wanted = Scheduler->GetActiveTensorPacks();
@@ -2553,6 +2610,7 @@ namespace {
                     for (auto& block : pack->Blocks) active->push_back(&block);
                 }
             }
+            LaunchAhead(*active);
             for (const auto& pack : wanted) {
                 if (TreePacks.contains(pack.Base)) continue;
                 TVector<TCtrTask> tasks;
@@ -2583,11 +2641,14 @@ namespace {
                     Detail[2] += groupTimer.Passed();
                     Detail[6] += 1;
                 }
-                GeneratePack(std::move(tasks), groups, groupCount, CurrentPermutation, holder.Get());
-                for (auto& block : holder->Blocks) {
-                    RegisterBlock(&block);
-                    active->push_back(&block);
-                }
+                TPack* target = holder.Get();
+                // Called under a lock from the worker that completed a block. The GPU
+                // runtime is used by nothing else while the pack is being filled.
+                const std::function<void(ui32)> ready = [&](ui32 block) {
+                    LaunchAhead({&target->Blocks[block]});
+                };
+                GeneratePack(std::move(tasks), groups, groupCount, CurrentPermutation, target, true, AheadReady ? &ready : nullptr);
+                for (auto& block : target->Blocks) active->push_back(&block);
                 TreePacks[pack.Base] = std::move(holder);
             }
         }
@@ -3102,6 +3163,9 @@ namespace {
         ui64 LearnRows = 0, AllRows = 0;
         TVector<ui64> EvalOffsets;
         ui32 Depth = 6, HistSlots = 1;
+        TLevelParams Ahead;
+        bool AheadReady = false;
+        bool OverlapLevels = GetEnv("CATBOOST_METAL_FAST_OVERLAP") != "0";
         bool Greedy = false;                 // grow_policy=Lossguide
         ui32 MaxLeaves = 0, MinDataInLeaf = 1;
         bool NewtonScore = false, CosineScore = true;

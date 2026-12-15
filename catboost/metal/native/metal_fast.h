@@ -93,6 +93,11 @@ namespace NCBMetalFast {
         virtual const uint32_t* CellOffsets(uint32_t block) const = 0; // Features + 1
 
         virtual void RunLevel(const TLevelParams& params) = 0;
+        // The same work without waiting for it: the blocks of one level may be
+        // submitted in several parts while the host prepares the remaining ones.
+        // Job, reduce and sibling tables must stay untouched until FinishLevels.
+        virtual void BeginLevel(const TLevelParams& params) = 0;
+        virtual void FinishLevels() = 0;
         // Histograms only, for trees grown leaf by leaf: runs the first `jobs`
         // entries of Jobs(false) and `reduces` of Reduces(false) for every listed
         // block. Histogram(block) then holds two floats (gradient sum, weight sum)

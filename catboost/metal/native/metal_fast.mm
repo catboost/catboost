@@ -426,7 +426,34 @@ public:
         return static_cast<const uint32_t*>(Buffers.at(Blocks.at(block).Offsets).contents);
     }
 
+    void BeginLevel(const TLevelParams& params) override {
+        if (ProfilePhases) {
+            RunLevel(params, false);
+            return;
+        }
+        RunLevel(params, true);
+    }
+
+    void FinishLevels() override {
+        std::string failure;
+        for (id<MTLCommandBuffer> command : Pending) {
+            [command waitUntilCompleted];
+            if (command.status != MTLCommandBufferStatusCompleted) {
+                failure = std::string("Metal fast level failed: ") +
+                    (command.error ? command.error.localizedDescription.UTF8String : "unknown error");
+            }
+            GpuTime += command.GPUEndTime - command.GPUStartTime;
+        }
+        Pending.clear();
+        if (!failure.empty()) throw std::runtime_error(failure);
+    }
+
     void RunLevel(const TLevelParams& params) override {
+        FinishLevels();
+        RunLevel(params, false);
+    }
+
+    void RunLevel(const TLevelParams& params, bool detached) {
         @autoreleasepool {
             const float wmin = 0.5f * params.WeightScale;
             id<MTLCommandBuffer> command = nil;
@@ -438,6 +465,10 @@ public:
             auto finish = [&](int phase) {
                 [encoder endEncoding];
                 [command commit];
+                if (detached) {
+                    Pending.push_back(command);
+                    return;
+                }
                 [command waitUntilCompleted];
                 if (command.status != MTLCommandBufferStatusCompleted) {
                     throw std::runtime_error(std::string("Metal fast level failed: ") +
@@ -624,6 +655,7 @@ private:
     std::map<uint64_t, std::vector<std::pair<id<MTLBuffer>, uint64_t>>> Pool;
     double PhaseTime[3] = {0, 0, 0};
     bool ProfilePhases = false;
+    std::vector<id<MTLCommandBuffer>> Pending;
     uint64_t Pooled = 0;
     uint64_t Stamp = 0;
     std::vector<TBlock> Blocks;
