@@ -1,4 +1,5 @@
 #include "multiclass_targets.h"
+#include "kernel.h"
 #include "multiclass_kernels.h"
 
 #include <catboost/cuda/cuda_util/algorithm.h>
@@ -15,7 +16,8 @@ namespace NCatboostCuda {
             .SetReadSlice(TSlice(0, 1))
             .ReadReduce(result);
 
-        const double weight = GetTotalWeight();
+        // the MultiQuantile metric is averaged over quantiles as well as over objects
+        const double weight = GetTotalWeight() * (Type == ELossFunction::MultiQuantile ? NumClasses : 1);
         return MakeSimpleAdditiveStatistic(-result[0], weight);
     }
 
@@ -66,6 +68,16 @@ namespace NCatboostCuda {
                 &sampledIndices,
                 (TVec*)nullptr,
                 &ders);
+        } else if (Type == ELossFunction::MultiQuantile) {
+            ApproximateMultiQuantile(
+                gatheredTarget.ConstCopyView(),
+                weights.ConstCopyView(),
+                point,
+                Alpha,
+                (TVec*)nullptr,
+                &ders,
+                0,
+                &sampledIndices);
         } else {
             CB_ENSURE(false, "Bug");
         }
@@ -106,6 +118,8 @@ namespace NCatboostCuda {
                 value,
                 der,
                 stream);
+        } else if (Type == ELossFunction::MultiQuantile) {
+            ApproximateMultiQuantile(target, weights, point, Alpha, value, der, stream);
         } else {
             CB_ENSURE(false, "Unsupported loss " << Type);
         }

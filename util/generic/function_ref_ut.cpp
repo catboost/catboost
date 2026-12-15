@@ -2,6 +2,8 @@
 
 #include <library/cpp/testing/unittest/registar.h>
 
+#include <functional>
+
 Y_UNIT_TEST_SUITE(TestFunctionRef) {
     template <typename Signature>
     struct TTestFunction;
@@ -137,6 +139,81 @@ Y_UNIT_TEST_SUITE(TestFunctionRef) {
     Y_UNIT_TEST(StatelessLambdaLifetime) {
         TFunctionRef<int(int, int)> ref{[](int a, int b) { return a + b; }};
         UNIT_ASSERT_EQUAL(ref(5, 5), 10);
+    }
+
+    struct TCtorCounts {
+        int Copies = 0;
+        int Moves = 0;
+    };
+
+    struct TCountedArg {
+        TCtorCounts& Counts;
+
+        explicit TCountedArg(TCtorCounts& counts)
+            : Counts(counts)
+        {
+        }
+
+        TCountedArg(const TCountedArg& other)
+            : Counts(other.Counts)
+        {
+            ++Counts.Copies;
+        }
+
+        TCountedArg(TCountedArg&& other) noexcept
+            : Counts(other.Counts)
+        {
+            ++Counts.Moves;
+        }
+    };
+
+    template <class F>
+    void CheckValueArgumentForwarding(const F& target) {
+        using TSignature = void(TCountedArg);
+        const std::function<TSignature> owning(target);
+        const TFunctionRef<TSignature> borrowed(target);
+
+        const auto check = [&](auto invoke, int copies, int moves) {
+            TCtorCounts baseline, actual;
+            invoke(owning, baseline);
+            invoke(borrowed, actual);
+            UNIT_ASSERT_VALUES_EQUAL(baseline.Copies, copies);
+            UNIT_ASSERT_VALUES_EQUAL(baseline.Moves, moves);
+            UNIT_ASSERT_VALUES_EQUAL(actual.Copies, baseline.Copies);
+            UNIT_ASSERT_VALUES_EQUAL(actual.Moves, baseline.Moves);
+        };
+        check([](auto& f, auto& counts) { f(TCountedArg(counts)); }, 0, 1);
+        check([](auto& f, auto& counts) {
+            TCountedArg arg(counts);
+            f(arg);
+        }, 1, 1);
+        check([](auto& f, auto& counts) {
+            TCountedArg arg(counts);
+            f(std::move(arg));
+        }, 0, 2);
+    }
+
+    Y_UNIT_TEST(ForwardValueToFunctor) {
+        CheckValueArgumentForwarding([](TCountedArg) {});
+    }
+
+    static void ConsumeCountedArg(TCountedArg) {
+    }
+
+    Y_UNIT_TEST(ForwardValueToFunctionPointer) {
+        CheckValueArgumentForwarding(&ConsumeCountedArg);
+    }
+
+    Y_UNIT_TEST(ForwardReferencesWithoutConstruction) {
+        TCtorCounts counts;
+        TCountedArg arg(counts);
+        const auto target = [&](TCountedArg& l, const TCountedArg& c, TCountedArg&& r) {
+            UNIT_ASSERT(&l == &arg && &c == &arg && &r == &arg);
+        };
+        TFunctionRef<void(TCountedArg&, const TCountedArg&, TCountedArg&&)> ref(target);
+        ref(arg, arg, std::move(arg));
+        UNIT_ASSERT_VALUES_EQUAL(counts.Copies, 0);
+        UNIT_ASSERT_VALUES_EQUAL(counts.Moves, 0);
     }
 
     Y_UNIT_TEST(ForwardArguments) {
