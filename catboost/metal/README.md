@@ -277,6 +277,14 @@ each new block of columns is submitted as soon as it is filled
 (`CATBOOST_METAL_FAST_OVERLAP=0` runs the two one after the other; the model
 is the same either way).
 
+Gradients and sample weights reach the GPU as 17-bit integers scaled to the
+largest value. A value below 128 quanta is rounded up or down at random in
+proportion to its fraction, so sums stay unbiased when a few rows dominate.
+When more than 1% of the rows would be left with under 8 quanta of weight on
+average (a few rows outweigh the rest by more than about 16000 times), the data
+trains on the general engine instead. Features with equal scores are ranked by
+their position in the data, whatever width they are stored at.
+
 `grow_policy="Lossguide"` (up to 16384 leaves) grows each tree leaf by leaf:
 the leaf with the best split is split next, the histogram of the smaller child
 is built (on the GPU for large leaves, on the host for small ones) and its
@@ -380,8 +388,9 @@ structure and a sweep of options, about 2,800 runs) on Metal, on CUDA
   histograms use a scratch buffer of 64 MiB, at most 384 MiB; a feature
   column that needs more at a deep level falls back to the per-candidate
   reduction for that level.
-- Slower than CUDA: QueryCrossEntropy, whose candidates are still reduced
-  one by one (roughly 1.5 to 4 times the RTX 3080 time).
+- Much slower than CUDA: QueryCrossEntropy, whose candidates are still reduced
+  one by one. On a 34058-row ranking test set, 40 trees of depth 6 take about
+  58 s against 2.6 to 2.9 s on the RTX 3080 (about 20 times).
 - Also slower than CUDA and the CPU: Ordered boosting combined with CTR
   feature combinations (`max_ctr_complexity` above 1), which rebuilds its
   permutation histories on every appended combination.

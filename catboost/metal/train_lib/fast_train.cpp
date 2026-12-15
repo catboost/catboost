@@ -134,6 +134,11 @@ namespace {
         TCtrSpec Spec;             // CTR configuration
         TVector<float> Borders;    // CTR value borders
         ui32 Base = 0;             // float: index of this column's first border (see WideFloatPart)
+        // Position among the features before packing (1-based; 0 for generated CTR
+        // columns, which are ranked in generation order after all of these). Equal
+        // scores and the per-feature score noise go by it, so the bit width a
+        // column happens to be stored at does not change the model.
+        ui32 Order = 0;
     };
 
     struct TCtrTask {
@@ -340,6 +345,29 @@ namespace {
                 SumWeights = LearnRows;
             } else {
                 for (float weight : Weights) SumWeights += weight;
+                // Weights are accumulated as integers of 17 bits. When a few rows
+                // outweigh the bulk of the sample by more than that, the bulk would
+                // be left with a fraction of a quantum per row: such data trains on
+                // the general engine, which sums weights in floating point.
+                float largest = 0;
+                for (float weight : Weights) largest = Max(largest, weight);
+                if (largest > 0) {
+                    const double factor = 131072.0 / largest;
+                    ui64 coarse = 0, positive = 0;
+                    double coarseQuanta = 0;
+                    for (float weight : Weights) {
+                        if (!(weight > 0)) continue;
+                        ++positive;
+                        const double quanta = weight * factor;
+                        if (quanta < 128.0) {
+                            ++coarse;
+                            coarseQuanta += quanta;
+                        }
+                    }
+                    if (coarse * 100 > positive && coarseQuanta < 8.0 * coarse) {
+                        throw TFastUnavailable{"the sample weights span more than the fast engine's 17-bit weight range"};
+                    }
+                }
             }
 
             // Static row-space columns.
@@ -442,7 +470,8 @@ namespace {
             {
                 TVector<std::pair<TColumn, const TVector<ui8>*>> columns;
                 for (auto& source : sources) columns.emplace_back(source.Column, &source.Values);
-                PackColumns(columns, &StaticBlocks);
+                PackColumns(columns, &StaticBlocks, 0);
+                StaticColumnCount = columns.size();
             }
             for (auto& block : StaticBlocks) {
                 for (ui32 column = 0; column < block.Columns.size(); ++column) {
@@ -558,7 +587,7 @@ namespace {
                         column.Borders = feature.Borders;
                         columns.emplace_back(std::move(column), &item.Values);
                     }
-                    PackColumns(columns, &EstimatedBlocks[p]);
+                    PackColumns(columns, &EstimatedBlocks[p], StaticColumnCount);
                 }
             }
 
@@ -733,7 +762,7 @@ namespace {
                 // Best candidate over all active blocks.
                 double bestScore = -std::numeric_limits<double>::infinity();
                 TSelectedSplit best;
-                ui64 featureOrdinal = 0;
+                ui64 featureOrdinal = 0, bestOrdinal = 0;
                 for (ui32 blockIndex = 0; blockIndex < active.size(); ++blockIndex) {
                     TBlock* block = active[blockIndex];
                     const float* scores = Gpu->Scores(block->GpuId);
@@ -741,6 +770,7 @@ namespace {
                     for (ui32 column = 0; column < block->Columns.size(); ++column) {
                         const auto& info = block->Columns[column];
                         ++featureOrdinal;
+                        const ui64 ordinal = info.Order ? info.Order : featureOrdinal;
                         if (info.Bins < 2) continue;
                         if (rsm < 1.0f && !FeatureSampled(seed, *block, info, rsm)) continue;
                         const ui32 candidates = info.Kind == TColumn::OneHot ? (info.Bins == 2 ? 1 : info.Bins) : info.Bins - 1;
@@ -757,7 +787,7 @@ namespace {
                         // the borders inside a feature.
                         double shift = 0.0;
                         if (noise > 0.0f && params.Cosine) {
-                            const ui64 hash = Mix64(Mix64(seed + depth * 7919) ^ (featureOrdinal * 0x9E3779B97F4A7C15ull));
+                            const ui64 hash = Mix64(Mix64(seed + depth * 7919) ^ (ordinal * 0x9E3779B97F4A7C15ull));
                             const double u1 = (double(hash >> 40) + 1.0) / 16777217.0;
                             const double u2 = double((hash >> 8) & 0xFFFFFF) / 16777216.0;
                             shift = noise * std::sqrt(-2.0 * std::log(u1)) * std::cos(6.283185307179586 * u2);
@@ -765,13 +795,15 @@ namespace {
                         const float weight = ctrWeights.empty() ? 1.0f : ctrWeights[blockIndex][column];
                         for (ui32 bin = 0; bin < candidates; ++bin) {
                             const double score = scoreOf(bin) * weight + shift;
-                            if (!(score > bestScore)) continue;
+                            // Equal scores: the feature that comes first wins, then its first border.
+                            if (!(score > bestScore || (score == bestScore && ordinal < bestOrdinal))) continue;
                             bool used = false;
                             for (const auto& previous : selected) {
                                 used |= previous.Serial == block->Serial && previous.Column == column && previous.Bin == bin;
                             }
                             if (used) continue;
                             bestScore = score;
+                            bestOrdinal = ordinal;
                             best = {block, column, bin, block->Serial};
                         }
                     }
@@ -808,7 +840,18 @@ namespace {
                         BuildJobs(0, Ahead.Leaves, true, &Ahead.SmallJobs, &Ahead.SmallReduces);
                         AheadReady = true;
                     }
-                    UpdateTreePacks(order.data(), &active);
+                    try {
+                        UpdateTreePacks(order.data(), &active);
+                    } catch (...) {
+                        // Submitted GPU work still reads the job tables and the
+                        // blocks: let it finish before anything is torn down.
+                        try {
+                            Gpu->FinishLevels();
+                        } catch (...) {
+                        }
+                        AheadReady = false;
+                        throw;
+                    }
                 }
                 Times[5] += timer.PassedReset();
             }
@@ -1041,7 +1084,7 @@ namespace {
         // binary features), 4-bit and 8-bit blocks. A block is one data
         // buffer and one histogram buffer, so wide data is split into as many blocks
         // as the device's buffer limit requires.
-        void PackColumns(const TVector<std::pair<TColumn, const TVector<ui8>*>>& columns, TVector<TBlock>* out) {
+        void PackColumns(const TVector<std::pair<TColumn, const TVector<ui8>*>>& columns, TVector<TBlock>* out, ui32 orderBase) {
             ui64 limit = Gpu->MaxBufferLength();
             if (const TString bytes = GetEnv("CATBOOST_METAL_FAST_MAX_BLOCK_BYTES")) limit = Min(limit, FromString<ui64>(bytes));
             const ui64 slots = ui64(HistSlots) + Gpu->ScratchSlots();
@@ -1068,9 +1111,12 @@ namespace {
                     block = TBlock();
                     values.clear();
                 };
+                ui32 position = 0;
                 for (const auto& [column, source] : columns) {
+                    ++position;
                     if ((column.Bins <= 2 ? 0 : column.Bins <= 16 ? 1 : 2) != width) continue;
                     block.Columns.push_back(column);
+                    block.Columns.back().Order = orderBase + position;
                     values.push_back(source);
                     if (block.Columns.size() >= maxColumns) flush();
                 }
@@ -2282,6 +2328,7 @@ namespace {
                 unitWeights[block] = unit;
             });
             double gradientLimit = 0, weightLimit = 0, squares = 0, weightSum = 0;
+            Y_UNUSED(weightSum);
             bool unit = true;
             for (ui32 block = 0; block < blocks; ++block) {
                 gradientLimit = Max(gradientLimit, maxGradient[block]);
@@ -2299,22 +2346,25 @@ namespace {
             WeightScale = static_cast<float>(1.0 / weightFactor);
             // Randomized rounding keeps the histogram sums unbiased: with plain
             // rounding, rows far below the largest gradient or weight (heavy tails,
-            // outliers) would all become zero and vanish from the split search.
-            // Values that are already whole numbers (unit weights) stay exact.
+            // outliers, one dominant sample weight) would all become zero, or all
+            // round the same way, and vanish from or distort the split search.
+            // It is decided per row: a value of at least 128 quanta is rounded to
+            // nearest, which is accurate to a fraction of a percent and keeps runs
+            // comparable with the CPU trainer; a smaller one is rounded up with
+            // probability equal to its fraction. Whole numbers (unit weights) stay
+            // exact either way. No statistic of the whole sample decides this: one
+            // huge row must not switch the rounding of all the others.
             i32* quantized = Gpu->GradientWeights();
-            // It is used only when the typical value is below ~128 quanta; otherwise
-            // rounding to nearest is already accurate to a fraction of a percent per
-            // row and keeps runs comparable with the CPU trainer.
             const ui64 ditherSeed = Mix64(seed ^ 0xD1B54A32D192ED03ull);
-            const bool ditherGradients = DerivativeStDev * gradientFactor < 128.0;
-            const bool ditherWeights = !unit && weightSum / LearnRows * weightFactor < 128.0;
+            constexpr double exactFrom = 128.0;
             ParallelRanges(Executor, LearnRows, 65536, [&](ui64 begin, ui64 end, ui32) {
                 for (ui64 row = begin; row < end; ++row) {
-                    const ui64 hash = ditherGradients || ditherWeights ? Mix64(ditherSeed + row) : 0;
                     const double g = Gradient[row] * gradientFactor, w = SampleWeight[row] * weightFactor;
-                    quantized[2 * row] = static_cast<i32>(ditherGradients
+                    const bool ditherGradient = std::fabs(g) < exactFrom, ditherWeight = !unit && w < exactFrom;
+                    const ui64 hash = ditherGradient || ditherWeight ? Mix64(ditherSeed + row) : 0;
+                    quantized[2 * row] = static_cast<i32>(ditherGradient
                         ? std::floor(g + double(hash >> 40) * (1.0 / 16777216.0)) : std::rint(g));
-                    quantized[2 * row + 1] = static_cast<i32>(ditherWeights
+                    quantized[2 * row + 1] = static_cast<i32>(ditherWeight
                         ? std::floor(w + double((hash >> 8) & 0xFFFFFF) * (1.0 / 16777216.0)) : std::rint(w));
                 }
             });
@@ -2795,12 +2845,15 @@ namespace {
             };
             const double before = score(totalGradient, totalWeight, 0, 0);
             double best = 0;
+            ui64 featureOrdinal = 0, bestOrdinal = 0;
             for (ui32 b = 0; b < active.size(); ++b) {
                 const TBlock& block = *active[b];
                 const ui32* offsets = Gpu->CellOffsets(block.GpuId);
                 for (ui32 column = 0; column < block.Columns.size(); ++column) {
+                    ++featureOrdinal;
                     if (!allowed[b][column]) continue;
                     const auto& info = block.Columns[column];
+                    const ui64 ordinal = info.Order ? info.Order : featureOrdinal;
                     const double* cells = leaf->Hist[b].data() + 2 * ui64(offsets[column]);
                     const double factor = ctrWeights.empty() ? 1.0 : ctrWeights[b][column];
                     const bool oneHot = info.Kind == TColumn::OneHot;
@@ -2817,8 +2870,9 @@ namespace {
                         const double otherWeight = totalWeight - weight;
                         if (weight < 1e-20 || otherWeight < 1e-20) continue;
                         const double gain = (score(sum, weight, totalGradient - sum, otherWeight) - before) * factor;
-                        if (!(gain < best)) continue;
+                        if (!(gain < best || (gain == best && leaf->Valid && ordinal < bestOrdinal))) continue;
                         best = gain;
+                        bestOrdinal = ordinal;
                         leaf->Valid = true;
                         leaf->Gain = gain;
                         leaf->Block = b;
@@ -3163,6 +3217,7 @@ namespace {
         ui64 LearnRows = 0, AllRows = 0;
         TVector<ui64> EvalOffsets;
         ui32 Depth = 6, HistSlots = 1;
+        ui32 StaticColumnCount = 0;
         TLevelParams Ahead;
         bool AheadReady = false;
         bool OverlapLevels = GetEnv("CATBOOST_METAL_FAST_OVERLAP") != "0";

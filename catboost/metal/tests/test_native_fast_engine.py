@@ -6,7 +6,9 @@ trains carry metal_engine=fast in their metadata. CPU training is used here only
 as the numerical reference.
 """
 
+import json
 import os
+import tempfile
 import platform
 
 import numpy as np
@@ -372,7 +374,8 @@ def test_dominant_weight_does_not_erase_the_other_rows():
     weight[7] = 5e5
     metal, test = _fit(CatBoostRegressor, "GPU", x, y, weight=weight)
     cpu, _ = _fit(CatBoostRegressor, "CPU", x, y, weight=weight)
-    assert _is_fast(metal)
+    # A weight range beyond the fast engine's integers trains on the general engine.
+    assert not _is_fast(metal)
     assert _final(metal) <= _final(cpu) * 1.1
     _check_applied(metal, test)
 
@@ -644,3 +647,103 @@ def test_two_bin_columns_match_cpu(columns, density, extra):
         np.testing.assert_allclose(_final(gpu), _final(cpu), rtol=2e-3, atol=2e-4)
     again = CatBoostRegressor(task_type="GPU", **settings).fit(train, eval_set=test, use_best_model=False)
     np.testing.assert_array_equal(np.asarray(gpu.get_test_eval()), np.asarray(again.get_test_eval()))
+
+
+def _dominant_row_problem(rows, heavy):
+    """One row outweighs all the others together; a perfect feature sits among noise."""
+    signal = np.r_[0.0, np.tile([-1.0, 1.0], rows // 2)]
+    x = np.c_[np.random.default_rng(8).normal(size=(rows, 8)), signal]
+    return Pool(x, signal, weight=[float(heavy)] + [1.0] * (rows - 1)), Pool(x[1:], signal[1:])
+
+
+@pytest.mark.parametrize("rows,heavy", [(511, 262144), (511, 300000), (2047, 1e8), (511, 1000)])
+def test_one_dominant_sample_weight_keeps_the_split(rows, heavy):
+    """Weights are 17-bit integers on the fast engine. A row that outweighs the
+    others by more than that used to round every other weight to zero and lose
+    a perfect split; such data now trains on the general engine, and within the
+    range small weights are rounded without bias."""
+    train, test = _dominant_row_problem(rows, heavy)
+    settings = dict(iterations=4, depth=2, random_strength=0, l2_leaf_reg=0, learning_rate=1, bootstrap_type="No",
+                    boosting_type="Plain", border_count=32, verbose=False, allow_writing_files=False)
+    gpu = CatBoostRegressor(task_type="GPU", **settings).fit(train, eval_set=test, use_best_model=False)
+    assert _is_fast(gpu) == (heavy <= 1000)
+    assert _final(gpu) < 1e-3
+    _check_applied(gpu, test)
+
+
+def test_one_outlying_target_does_not_hide_the_other_gradients():
+    """Gradients are quantized against the largest one. Rows far below it are
+    rounded up or down at random in proportion, so their sums stay unbiased."""
+    rng = np.random.default_rng(3)
+    rows = 4000
+    x = rng.normal(size=(rows, 6)).astype(np.float32)
+    y = (x[:, 0] > 0).astype(np.float64) + .05 * rng.normal(size=rows)
+    y[0] = 300.0
+    train, test = Pool(x[:3000], y[:3000]), Pool(x[3000:], y[3000:])
+    settings = dict(iterations=30, depth=4, random_strength=0, learning_rate=.3, bootstrap_type="No",
+                    boosting_type="Plain", border_count=32, verbose=False, allow_writing_files=False, random_seed=2)
+    gpu = CatBoostRegressor(task_type="GPU", **settings).fit(train, eval_set=test, use_best_model=False)
+    assert _is_fast(gpu)
+    cpu = CatBoostRegressor(task_type="CPU", thread_count=4, **settings).fit(train, eval_set=test, use_best_model=False)
+    # Both have to separate the two groups of ordinary rows although the
+    # outlier's gradient is hundreds of times theirs.
+    truth = x[3000:, 0] > 0
+    gaps = [np.median(model.predict(test)[truth]) - np.median(model.predict(test)[~truth]) for model in (gpu, cpu)]
+    assert gaps[1] > .5
+    assert gaps[0] > .8 * gaps[1]
+    _check_applied(gpu, test)
+
+
+@pytest.mark.parametrize("binary_first", [False, True])
+def test_equal_scores_go_to_the_first_feature_whatever_its_bit_width(binary_first):
+    """A two-valued and a three-valued feature that separate the training rows
+    equally well: the one that comes first in the data wins (as on CPU), although
+    two-valued columns are stored in their own one-bit blocks."""
+    binary = np.array([0, 0, 1, 1, 0, 0, 1, 1], dtype=np.float32)
+    ternary = np.array([0, 0, 2, 2, 0, 0, 2, 2], dtype=np.float32)
+    y = binary.astype(np.float64)
+    x = np.c_[binary, ternary] if binary_first else np.c_[ternary, binary]
+    settings = dict(iterations=1, depth=1, random_strength=0, l2_leaf_reg=0, learning_rate=1, bootstrap_type="No",
+                    boosting_type="Plain", border_count=32, verbose=False, allow_writing_files=False,
+                    score_function="L2", min_data_in_leaf=1)
+    used = {}
+    for task in ("GPU", "CPU"):
+        model = CatBoostRegressor(task_type=task, **dict(settings, **({"thread_count": 1} if task == "CPU" else {})))
+        model.fit(Pool(x, y))
+        if task == "GPU":
+            assert _is_fast(model)
+        importance = model.get_feature_importance(type="PredictionValuesChange")
+        used[task] = int(np.argmax(importance))
+    assert used["GPU"] == 0
+    assert used["GPU"] == used["CPU"]
+
+
+def test_overlapping_gpu_levels_with_ctr_generation_does_not_change_the_model(monkeypatch):
+    """The next level's histograms are submitted while the CPU fills new CTR
+    columns. The trained model must be exactly the one of the serial order."""
+    rng = np.random.default_rng(21)
+    rows = 20000
+    frame = pd.DataFrame({f"c{i}": rng.integers(0, 4 + 3 * i, size=rows).astype(str) for i in range(10)})
+    for i in range(4):
+        frame[f"n{i}"] = rng.normal(size=rows).astype(np.float32)
+    y = ((frame.c0 == frame.c1).astype(float) + (frame.c2.astype(int) % 3 == 1) * frame.n0 + .3 * frame.n1
+         + .1 * rng.normal(size=rows))
+    cats = [f"c{i}" for i in range(10)]
+    train, test = Pool(frame[:16000], y[:16000], cat_features=cats), Pool(frame[16000:], y[16000:], cat_features=cats)
+    settings = dict(task_type="GPU", iterations=25, depth=8, learning_rate=.2, max_ctr_complexity=4, random_seed=5,
+                    verbose=False, allow_writing_files=False)
+    results = []
+    for overlap in ("0", "1", "1", "0"):
+        monkeypatch.setenv("CATBOOST_METAL_FAST_OVERLAP", overlap)
+        model = CatBoostRegressor(**settings).fit(train, eval_set=test, use_best_model=False)
+        assert _is_fast(model)
+        results.append(np.asarray(model.predict(test)))
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, "model.json")
+        model.save_model(path, format="json")
+        with open(path) as source:
+            exported = json.load(source)
+    used = [len(ctr["elements"]) for ctr in exported["features_info"].get("ctrs", [])]
+    assert max(used, default=0) >= 2, "the case must generate CTR combinations"
+    for other in results[1:]:
+        np.testing.assert_array_equal(results[0], other)
