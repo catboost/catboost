@@ -5,7 +5,6 @@
 #include <catboost/libs/helpers/exception.h>
 #include <catboost/private/libs/labels/helpers.h>
 #include <catboost/private/libs/options/enum_helpers.h>
-#include <catboost/private/libs/options/json_helper.h>
 #include <catboost/private/libs/options/loss_description.h>
 #include <catboost/private/libs/options/class_label_options.h>
 
@@ -16,7 +15,6 @@
 
 #include <util/generic/array_ref.h>
 #include <util/generic/hash_set.h>
-#include <util/generic/mapfindptr.h>
 #include <util/generic/string.h>
 #include <util/generic/vector.h>
 #include <util/generic/utility.h>
@@ -103,24 +101,19 @@ void NCB::NOnnx::InitMetadata(
 
 
 static bool IsClassifierModel(const TFullModel& model) {
-    if (model.ModelTrees->GetDimensionsCount() > 1) { // multiclass
-        return true;
-    }
-
-    if (const auto* modelInfoParams = MapFindPtr(model.ModelInfo, "params")) {
-        NJson::TJsonValue paramsJson = ReadTJsonValue(*modelInfoParams);
-
-        if (paramsJson.Has("loss_function")) {
-            NCatboostOptions::TLossDescription modelLossDescription;
-            modelLossDescription.Load(paramsJson["loss_function"]);
-
-            if (IsClassificationObjective(modelLossDescription.LossFunction)) {
-                return true;
-            }
+    const bool hasMultipleOutputs = model.ModelTrees->GetDimensionsCount() > 1;
+    const auto lossName = model.GetLossFunctionName();
+    if (!lossName.empty()) {
+        const auto loss = ParseLossType(lossName);
+        CB_ENSURE(
+            !hasMultipleOutputs || !(IsRegressionObjective(loss) || IsMultiRegressionObjective(loss)),
+            "ONNX export does not support multi-output regression"
+        );
+        if (IsClassificationObjective(loss)) {
+            return true;
         }
     }
-
-    return false;
+    return hasMultipleOutputs;
 }
 
 

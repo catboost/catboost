@@ -1841,6 +1841,18 @@ def test_onnx_export(problem_type, boost_from_average):
     return compare_canonical_models(output_onnx_model_path, diff_limit=1e-18)
 
 
+@pytest.mark.parametrize('loss_function', ['MultiRMSE', 'MultiQuantile:alpha=0.2,0.8', 'RMSEWithUncertainty'])
+def test_onnx_export_rejects_multioutput_regression(task_type, loss_function):
+    features = np.arange(32, dtype=np.float32).reshape(-1, 1)
+    target = features[:, 0] ** 2
+    if loss_function == 'MultiRMSE':
+        target = np.column_stack((target, -target))
+    model = CatBoostRegressor(loss_function=loss_function, iterations=3, depth=2, task_type=task_type, verbose=False)
+    model.fit(features, target)
+    with pytest.raises(CatBoostError, match='ONNX export does not support multi-output regression'):
+        model.save_model(test_output_path(OUTPUT_ONNX_MODEL_PATH), format='onnx')
+
+
 @pytest.mark.parametrize('boost_from_average', [False, True])
 def test_onnx_regression_output_shape(task_type, boost_from_average):
     onnx = pytest.importorskip('onnx')
