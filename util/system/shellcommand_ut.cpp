@@ -143,6 +143,27 @@ Y_UNIT_TEST_SUITE(TShellCommandTest) {
             UNIT_ASSERT(cmd.GetExitCode().Defined() && 0 == cmd.GetExitCode());
         }
     }
+#if defined(_win_)
+    Y_UNIT_TEST(TestUnicodePathAndWorkingDirectory) {
+        TTempDir tempDir;
+        const TFsPath workDir = tempDir.Path() / "рабочий каталог";
+        UNIT_ASSERT(NFs::MakeDirectory(workDir.GetPath()));
+        const TString filename = "данные.txt";
+        {
+            TFileOutput file((workDir / filename).GetPath());
+            file << "payload";
+        }
+
+        TShellCommandOptions options;
+        options.SetUseShell(false);
+        TShellCommand cmd("cmd.exe", {"/D", "/C", "type", filename}, options, workDir.GetPath());
+        cmd.Run();
+
+        UNIT_ASSERT_C(cmd.GetExitCode().Defined() && 0 == cmd.GetExitCode(), cmd.GetError());
+        UNIT_ASSERT_VALUES_EQUAL(cmd.GetOutput(), "payload");
+    }
+#endif
+
     Y_UNIT_TEST(TestAsyncRun) {
         TShellCommandOptions options;
         options.SetAsync(true);
