@@ -6,6 +6,19 @@
 using namespace NJson;
 
 Y_UNIT_TEST_SUITE(TJsonWriterTest) {
+    Y_UNIT_TEST(StringMatchesStream) {
+        TJsonValue value;
+        value["z"].AppendValue(TString("a\0b\n\"", 5));
+        value["a"]["number"] = 1.234567890123;
+        for (bool pretty : {false, true}) {
+            for (bool sortKeys : {false, true}) {
+                TStringStream stream;
+                WriteJson(&stream, &value, pretty, sortKeys, false);
+                UNIT_ASSERT_VALUES_EQUAL(WriteJson(value, pretty, sortKeys, false), stream.Str());
+            }
+        }
+    }
+
     Y_UNIT_TEST(SimpleWriteTest) {
         TString expected1 = "{\"key1\":1,\"key2\":2,\"key3\":3";
         TString expected2 = expected1 + ",\"array\":[\"stroka\",false]";

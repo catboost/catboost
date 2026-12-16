@@ -24,6 +24,20 @@ static TString GetRequestsWithDecoding(const TString& inputPath, const NBlockCod
 }
 
 Y_UNIT_TEST_SUITE(Json2Yson) {
+    Y_UNIT_TEST(StringMatchesStream) {
+        NJson::TJsonValue value;
+        value["list"].AppendValue(true);
+        value["list"].AppendValue(TString("a\0b", 3));
+        const auto binary = NJson2Yson::SerializeJsonValueAsYson(value);
+        TString prefixed = "prefix";
+        NJson2Yson::SerializeJsonValueAsYson(value, prefixed);
+        UNIT_ASSERT_VALUES_EQUAL(prefixed, "prefix" + binary);
+
+        TStringStream stream;
+        NJson2Yson::ConvertYson2Json(binary, &stream);
+        UNIT_ASSERT_VALUES_EQUAL(NJson2Yson::ConvertYson2Json(binary), stream.Str());
+    }
+
     Y_UNIT_TEST(NOAPACHE_REQUESTS) {
         const ui32 warmUpRetries = 5;
         const TVector<double> percentiles = {0.25, 0.5, 0.6, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95, 0.97, 0.99, 1.0};
