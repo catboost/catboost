@@ -24,6 +24,17 @@
     #include <grp.h>
     #include <sys/wait.h>
 
+    #if defined(_linux_)
+        #include <dirent.h>
+        #include <linux/close_range.h>
+        #include <sys/syscall.h>
+
+        #if defined(_musl_)
+            // musl's include directories precede libc_compat's.
+            #include <contrib/libs/libc_compat/close_range/unistd.h>
+        #endif
+    #endif
+
 using TPid = pid_t;
 using TWaitResult = pid_t;
 using TExitStatus = int;
@@ -57,6 +68,54 @@ namespace {
     constexpr static size_t DATA_BUFFER_SIZE = 128 * 1024;
 
 #if defined(_unix_)
+    #if defined(_linux_)
+    bool CloseAllFdsFromProc() {
+        const int directory = open("/proc/self/fd", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (directory == -1) {
+            return false;
+        }
+
+        // Avoid allocating memory in the child between fork() and exec().
+        alignas(dirent64) char buffer[4096];
+        while (true) {
+            const ssize_t size = syscall(SYS_getdents64, directory, buffer, sizeof(buffer));
+            if (size == -1 && errno == EINTR) {
+                continue;
+            }
+            if (size <= 0) {
+                close(directory);
+                return size == 0;
+            }
+
+            for (ssize_t offset = 0; offset < size;) {
+                const auto* entry = reinterpret_cast<const dirent64*>(buffer + offset);
+                int fd;
+                if (TryFromString(entry->d_name, fd) && fd > STDERR_FILENO) {
+                    fcntl(fd, F_SETFD, FD_CLOEXEC);
+                }
+                offset += entry->d_reclen;
+            }
+        }
+    }
+    #endif
+
+    void CloseAllFds() {
+    #if defined(_linux_)
+        // Avoid scanning up to RLIMIT_NOFILE, which can exceed a billion.
+        if (close_range(STDERR_FILENO + 1U, ~0U, CLOSE_RANGE_CLOEXEC) == 0) {
+            return;
+        }
+        if (CloseAllFdsFromProc()) {
+            return;
+        }
+    #endif
+
+        // Fall back to the descriptor limit when no list of open fds is available.
+        for (int fd = NSystemInfo::MaxOpenFiles(); fd > STDERR_FILENO; --fd) {
+            fcntl(fd, F_SETFD, FD_CLOEXEC);
+        }
+    }
+
     void SetUserGroups(const passwd* pw) {
         int ngroups = 1;
         THolder<gid_t, TFree> groups = THolder<gid_t, TFree>(static_cast<gid_t*>(malloc(ngroups * sizeof(gid_t))));
@@ -692,9 +751,7 @@ void TShellCommand::TImpl::OnFork(TPipes& pipes, sigset_t oldmask, char* const* 
         }
 
         if (Options_.CloseAllFdsOnExec) {
-            for (int fd = NSystemInfo::MaxOpenFiles(); fd > STDERR_FILENO; --fd) {
-                fcntl(fd, F_SETFD, FD_CLOEXEC);
-            }
+            CloseAllFds();
         }
 
         if (!Options_.User.Name.empty()) {

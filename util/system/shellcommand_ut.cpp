@@ -22,6 +22,9 @@
 const char catCommand[] = "sort"; // not really cat but ok
 const size_t textSize = 1;
 #else
+    #include <fcntl.h>
+    #include <unistd.h>
+
     #define NL "\n"
 const char catCommand[] = "/bin/cat";
 const size_t textSize = 20000;
@@ -511,6 +514,32 @@ Y_UNIT_TEST_SUITE(TShellCommandTest) {
 
         UNIT_ASSERT_VALUES_EQUAL(firstLine, text);
     }
+
+#if defined(_unix_)
+    Y_UNIT_TEST(TestCloseOnExec) {
+        TFileHandle source(open("/dev/null", O_RDONLY));
+        UNIT_ASSERT(source.IsOpen());
+        TFileHandle inherited(fcntl(source, F_DUPFD, 64));
+        UNIT_ASSERT(inherited.IsOpen());
+        const int fd = inherited;
+
+        for (bool closeOnExec : {false, true}) {
+            TShellCommandOptions options;
+            options.SetCloseAllFdsOnExec(closeOnExec);
+            options.SetFuncAfterFork([fd, closeOnExec] {
+                const int flags = fcntl(fd, F_GETFD);
+                if (flags == -1 || bool(flags & FD_CLOEXEC) != closeOnExec) {
+                    _exit(10);
+                }
+            });
+            const TString command = TStringBuilder() << "test " << (closeOnExec ? "! " : "") << "-e /dev/fd/" << fd;
+            TShellCommand child(command, options);
+            child.Run().Wait();
+            UNIT_ASSERT_VALUES_EQUAL(child.GetExitCode().GetRef(), 0);
+            UNIT_ASSERT_VALUES_EQUAL(fcntl(fd, F_GETFD), 0);
+        }
+    }
+#endif
 } // Y_UNIT_TEST_SUITE(TShellCommandTest)
 
 #if defined(_win_)

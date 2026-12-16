@@ -6,3 +6,4 @@
   - sys/random.h: "contrib/libs/libc_compat/random/sys/random.h"
   - readpassphrase.h: "contrib/libs/libc_compat/include/readpassphrase/readpassphrase.h"
   - stdlib.h: "contrib/libs/libc_compat/reallocarray/stdlib.h"
+  - unistd.h: "contrib/libs/libc_compat/close_range/unistd.h"
