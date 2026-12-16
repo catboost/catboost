@@ -219,6 +219,7 @@
   - CoreFoundation/CoreFoundation.h
   - CoreGraphics/CoreGraphics.h
   - CoreLocation/CoreLocation.h
+  - CoreML/CoreML.h
   - CoreMedia/CoreMedia.h
   - CoreMotion/CoreMotion.h
   - CoreServices/CoreServices.h
@@ -272,6 +273,7 @@
   - IOKit/storage/IOMedia.h
   - IOSurface/IOSurfaceRef.h
   - ImageCompression.h
+  - ImageIO/ImageIO.h
   - Kernel/IOKit/hidsystem/IOHIDUsageTables.h
   - Metal/Metal.h
   - MetalPerformanceShaders/MetalPerformanceShaders.h
@@ -316,5 +318,7 @@
   - UserNotifications/UserNotifications.h
   - VideoDecodeAcceleration/VDADecoder.h
   - VideoToolbox/VideoToolbox.h
+  - Vision/Vision.h
+  - WebKit/WebKit.h
   - XCTest/XCTest.h
   - metal_stdlib
