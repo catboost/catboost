@@ -2194,7 +2194,7 @@ def test_onnx_import_with_only_categorical_features():
     assert np.allclose(cb_pred, loaded_pred, atol=1e-4)
 
 
-@pytest.mark.parametrize('order', ['reversed_pairs', 'interleaved_leaves', 'grouped_classes'])
+@pytest.mark.parametrize('order', ['reversed_pairs', 'interleaved_leaves', 'grouped_classes', 'split_votes'])
 def test_onnx_import_binary_class_weight_order(order):
     onnx = pytest.importorskip('onnx')
     onnxruntime = pytest.importorskip('onnxruntime')
@@ -2210,12 +2210,16 @@ def test_onnx_import_binary_class_weight_order(order):
         indices = [index ^ 1 for index in range(row_count)]
     elif order == 'interleaved_leaves':
         indices = [offset + index for offset in range(0, row_count, 4) for index in (0, 3, 2, 1)]
+    elif order == 'split_votes':
+        indices = list(range(row_count)) * 2
     else:
         indices = list(range(0, row_count, 2)) + list(range(1, row_count, 2))
     for name in ('class_treeids', 'class_nodeids', 'class_ids', 'class_weights'):
         attribute = attributes[name]
         values = attribute.floats if name == 'class_weights' else attribute.ints
         reordered = [values[index] for index in indices]
+        if order == 'split_votes' and name == 'class_weights':
+            reordered = [weight * 0.5 for weight in reordered]
         del values[:]
         values.extend(reordered)
     onnx.checker.check_model(proto)
