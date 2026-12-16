@@ -697,25 +697,67 @@ def test_one_outlying_target_does_not_hide_the_other_gradients():
 @pytest.mark.parametrize("binary_first", [False, True])
 def test_equal_scores_go_to_the_first_feature_whatever_its_bit_width(binary_first):
     """A two-valued and a three-valued feature that separate the training rows
-    equally well: the one that comes first in the data wins (as on CPU), although
+    equally well: the one that comes first in the data wins, although
     two-valued columns are stored in their own one-bit blocks."""
     binary = np.array([0, 0, 1, 1, 0, 0, 1, 1], dtype=np.float32)
-    ternary = np.array([0, 0, 2, 2, 0, 0, 2, 2], dtype=np.float32)
+    ternary = np.array([0, 1, 2, 2, 0, 1, 2, 2], dtype=np.float32)
     y = binary.astype(np.float64)
     x = np.c_[binary, ternary] if binary_first else np.c_[ternary, binary]
     settings = dict(iterations=1, depth=1, random_strength=0, l2_leaf_reg=0, learning_rate=1, bootstrap_type="No",
                     boosting_type="Plain", border_count=32, verbose=False, allow_writing_files=False,
                     score_function="L2", min_data_in_leaf=1)
-    used = {}
-    for task in ("GPU", "CPU"):
-        model = CatBoostRegressor(task_type=task, **dict(settings, **({"thread_count": 1} if task == "CPU" else {})))
-        model.fit(Pool(x, y))
-        if task == "GPU":
+    model = CatBoostRegressor(task_type="GPU", **settings).fit(Pool(x, y))
+    assert _is_fast(model)
+    # CPU can choose a different tied feature. Inspect the split directly.
+    assert model.get_borders()[0] == [0.5 if binary_first else 1.5]
+    assert not model.get_borders()[1]
+
+
+def test_score_noise_is_shared_across_wide_float_slices():
+    # Every variation has the same unique perfect partition in each feature.
+    # Extra borders must not shift the random draw of the second feature.
+    rows = np.tile(np.arange(1024), 2)
+    y = (rows >= 512).astype(float)
+    for seed in (0, 1, 5, 8):
+        choices = []
+        for bins in (2, 4, 32, 1024):
+            x = np.c_[rows // (1024 // bins), y]
+            model = CatBoostRegressor(task_type="GPU", iterations=1, depth=1, random_seed=seed,
+                                      learning_rate=1, l2_leaf_reg=0, bootstrap_type="No",
+                                      random_strength=1, score_function="Cosine", boosting_type="Plain",
+                                      allow_writing_files=False, border_count=1024, verbose=False).fit(x, y)
             assert _is_fast(model)
-        importance = model.get_feature_importance(type="PredictionValuesChange")
-        used[task] = int(np.argmax(importance))
-    assert used["GPU"] == 0
-    assert used["GPU"] == used["CPU"]
+            np.testing.assert_allclose(model.predict(x), y, atol=1e-6)
+            choices.append(bool(model.get_borders()[1]))
+        assert len(set(choices)) == 1
+
+
+@pytest.mark.parametrize("outliers", [False, True], ids=["mixed_weights", "opposing_targets"])
+def test_subquantum_rows_keep_the_signal(outliers):
+    # The ordinary rows can be separated perfectly. The remaining rows
+    # have zero mean at x=0 and must not obscure either side of the split.
+    count = 32 if outliers else 100
+    signal = np.tile([-1., 1.], count // 2)
+    feature = np.r_[signal, np.zeros(2 if outliers else count + 1)]
+    x = np.c_[np.random.default_rng(8).normal(size=(len(feature), 8)), feature]
+    y = feature.copy()
+    weights = np.ones(len(feature))
+    if outliers:
+        x[-1] = x[-2]
+        y[-2:] = [-1e6, 1e6]
+    else:
+        # The middle weights bring the coarse average just above 8 quanta.
+        weights[count:-1] = 16384
+        weights[-1] = 2**27
+    train = Pool(x, y, weight=weights)
+    test = Pool(x[:count], signal)
+    model = CatBoostRegressor(task_type="GPU", iterations=1, depth=2, learning_rate=1,
+                              random_strength=0, l2_leaf_reg=0, bootstrap_type="No",
+                              boost_from_average=False, boosting_type="Plain", border_count=32,
+                              verbose=False, allow_writing_files=False).fit(train, eval_set=test)
+    np.testing.assert_allclose(model.predict(test), signal, atol=1e-6)
+    assert not _is_fast(model)
+    _check_applied(model, test)
 
 
 def test_overlapping_gpu_levels_with_ctr_generation_does_not_change_the_model(monkeypatch):

@@ -277,13 +277,21 @@ each new block of columns is submitted as soon as it is filled
 (`CATBOOST_METAL_FAST_OVERLAP=0` runs the two one after the other; the model
 is the same either way).
 
-Gradients and sample weights reach the GPU as 17-bit integers scaled to the
-largest value. A value below 128 quanta is rounded up or down at random in
-proportion to its fraction, so sums stay unbiased when a few rows dominate.
-When more than 1% of the rows would be left with under 8 quanta of weight on
-average (a few rows outweigh the rest by more than about 16000 times), the data
-trains on the general engine instead. Features with equal scores are ranked by
-their position in the data, whatever width they are stored at.
+The fast engine scales gradients and weights separately to a maximum magnitude
+of 2^17. Below 128 units it uses seeded stochastic rounding. At or above that
+threshold it rounds to nearest. The general engine takes over when more than
+1% of positive input weights fall below one unit, or when more than 1% fall
+below 128 units and those weights average less than eight units. For RMSE it
+also takes over if a majority of nonzero initial weighted residuals fall below
+one unit. These checks precede sampling and later boosting iterations.
+Extreme ranges can still reduce accuracy on either engine.
+
+For equal split scores and per-feature score noise, the fast engine uses
+column order before bit packing. Numeric columns (including slices of wide
+features) come first, followed by offline estimated and one-hot columns,
+then online estimated columns and generated CTRs. Wide float slices share
+one score noise draw. This can differ from raw
+input order across feature types and from CPU tie-breaking.
 
 `grow_policy="Lossguide"` (up to 16384 leaves) grows each tree leaf by leaf:
 the leaf with the best split is split next, the histogram of the smaller child

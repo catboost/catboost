@@ -60,6 +60,7 @@ namespace {
     using NCBMetalFast::TileRows;
 
     constexpr ui32 ChunkRows = 4096;
+    constexpr double HistogramQuanta = 131072.0;  // 2^17 per row, at most 8192 rows per tile
     constexpr ui64 EmptyKey = ~ui64(0);
 
     inline ui64 Mix64(ui64 x) {
@@ -139,6 +140,7 @@ namespace {
         // scores and the per-feature score noise go by it, so the bit width a
         // column happens to be stored at does not change the model.
         ui32 Order = 0;
+        ui32 NoiseOrder = 0;  // static columns only, shared by slices of the same feature
     };
 
     struct TCtrTask {
@@ -352,19 +354,22 @@ namespace {
                 float largest = 0;
                 for (float weight : Weights) largest = Max(largest, weight);
                 if (largest > 0) {
-                    const double factor = 131072.0 / largest;
-                    ui64 coarse = 0, positive = 0;
+                    const double factor = HistogramQuanta / largest;
+                    ui64 coarse = 0, positive = 0, belowOne = 0;
                     double coarseQuanta = 0;
                     for (float weight : Weights) {
                         if (!(weight > 0)) continue;
                         ++positive;
                         const double quanta = weight * factor;
+                        // Intermediate weights can hide an entire low-weight
+                        // population in the average. Count rows that can vanish.
+                        belowOne += quanta < 1.0;
                         if (quanta < 128.0) {
                             ++coarse;
                             coarseQuanta += quanta;
                         }
                     }
-                    if (coarse * 100 > positive && coarseQuanta < 8.0 * coarse) {
+                    if (belowOne * 100 > positive || (coarse * 100 > positive && coarseQuanta < 8.0 * coarse)) {
                         throw TFastUnavailable{"the sample weights span more than the fast engine's 17-bit weight range"};
                     }
                 }
@@ -469,7 +474,15 @@ namespace {
             }
             {
                 TVector<std::pair<TColumn, const TVector<ui8>*>> columns;
-                for (auto& source : sources) columns.emplace_back(source.Column, &source.Values);
+                ui32 noiseOrder = 0;
+                for (auto& source : sources) {
+                    // A wide float has several consecutive columns. Keep their
+                    // tie order, but consume just one random draw for the feature.
+                    if (source.Column.Kind != TColumn::Float || source.Column.Base == 0) ++noiseOrder;
+                    source.Column.NoiseOrder = noiseOrder;
+                    columns.emplace_back(source.Column, &source.Values);
+                }
+                ExtraFloatSlices = columns.size() - noiseOrder;
                 PackColumns(columns, &StaticBlocks, 0);
                 StaticColumnCount = columns.size();
             }
@@ -649,6 +662,30 @@ namespace {
             for (ui32 test = 0; test < Data.Test.size(); ++test) add(*Data.Test[test], EvalOffsets[test]);
         }
 
+        // Check before starting progress, while falling back is still possible.
+        // Opposing outliers can cancel exactly in a histogram yet determine its
+        // scale. If most nonzero RMSE gradients can round to zero, a split can
+        // depend almost entirely on the rounding draws.
+        bool NeedsHigherGradientPrecision() const {
+            if (Options.LossFunctionDescription->GetLossFunction() != ELossFunction::RMSE) return false;
+            auto magnitude = [&](ui64 row) {
+                return std::fabs(Targets[row] - Approx[row]) * (Weights.empty() ? 1.0 : Weights[row]);
+            };
+            double largest = 0;
+            for (ui64 row = 0; row < LearnRows; ++row) largest = Max(largest, magnitude(row));
+            if (largest == 0) return false;
+            const double quantum = largest / HistogramQuanta;
+            ui64 small = 0, nonzero = 0;
+            for (ui64 row = 0; row < LearnRows; ++row) {
+                const double value = magnitude(row);
+                if (value > 0) {
+                    ++nonzero;
+                    small += value < quantum;
+                }
+            }
+            return small * 2 > nonzero;
+        }
+
         // --- one boosting iteration --------------------------------------------------------
 
         void TrainTree(ui32 iteration, TVector<TModelSplit>* splits, TVector<double>* leafValues, TVector<double>* leafWeights) {
@@ -787,7 +824,8 @@ namespace {
                         // the borders inside a feature.
                         double shift = 0.0;
                         if (noise > 0.0f && params.Cosine) {
-                            const ui64 hash = Mix64(Mix64(seed + depth * 7919) ^ (ordinal * 0x9E3779B97F4A7C15ull));
+                            const ui64 noiseOrder = info.NoiseOrder ? info.NoiseOrder : ordinal - ExtraFloatSlices;
+                            const ui64 hash = Mix64(Mix64(seed + depth * 7919) ^ (noiseOrder * 0x9E3779B97F4A7C15ull));
                             const double u1 = (double(hash >> 40) + 1.0) / 16777217.0;
                             const double u2 = double((hash >> 8) & 0xFFFFFF) / 16777216.0;
                             shift = noise * std::sqrt(-2.0 * std::log(u1)) * std::cos(6.283185307179586 * u2);
@@ -2339,9 +2377,8 @@ namespace {
             }
             DerivativeStDev = std::sqrt(squares / LearnRows);
             // |value| <= 2^17 keeps every tile sum (<= 8192 rows) inside int32.
-            const double quantum = 131072.0;
-            const double gradientFactor = gradientLimit > 0 ? quantum / gradientLimit : 1.0;
-            const double weightFactor = unit ? 1.0 : (weightLimit > 0 ? quantum / weightLimit : 1.0);
+            const double gradientFactor = gradientLimit > 0 ? HistogramQuanta / gradientLimit : 1.0;
+            const double weightFactor = unit ? 1.0 : (weightLimit > 0 ? HistogramQuanta / weightLimit : 1.0);
             GradientScale = static_cast<float>(1.0 / gradientFactor);
             WeightScale = static_cast<float>(1.0 / weightFactor);
             // Randomized rounding keeps the histogram sums unbiased: with plain
@@ -3218,6 +3255,7 @@ namespace {
         TVector<ui64> EvalOffsets;
         ui32 Depth = 6, HistSlots = 1;
         ui32 StaticColumnCount = 0;
+        ui32 ExtraFloatSlices = 0;
         TLevelParams Ahead;
         bool AheadReady = false;
         bool OverlapLevels = GetEnv("CATBOOST_METAL_FAST_OVERLAP") != "0";
@@ -3398,6 +3436,10 @@ bool TryTrainMetalFast(
         bias = CalcMetalInitialBias(options.LossFunctionDescription.Get(), targets, weights);
     }
     trainer.SetBias(bias);
+    if (trainer.NeedsHigherGradientPrecision()) {
+        *reason = "most nonzero initial RMSE gradients are below one fast histogram quantum";
+        return false;
+    }
     TMetalTrainingProgress progress(options, outputOptions, trainingData, bias, executor, nullptr, nullptr,
         internalOptions.ForceCalcEvalMetricOnEveryIteration, evalMetricDescriptor, 1);
     TObliviousTreeBuilder builder(trainer.GetFloatFeatures(), trainer.GetCatFeatures(),
