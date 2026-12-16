@@ -1456,6 +1456,8 @@ Command-line: `--monotone-constraints`
 
 {% include [reusage-cli__monotone-constraints__desc__div](../../_includes/work_src/reusage/cli__monotone-constraints__desc__div.md) %}
 
+With the default boosting settings, enabling a constraint sets the [model shrink rate](#model_shrink_rate) to 0.01.
+
 {% include [reusage-monotone-constraints__formats__intro](../../_includes/work_src/reusage/monotone-constraints__formats__intro.md) %}
 
 - {% include [reusage-set-individual-constraints__div](../../_includes/work_src/reusage/set-individual-constraints__div.md) %}
@@ -1728,11 +1730,16 @@ The actual model shrinkage coefficient calculated at each iteration depends on t
 
 **Default value**
 
-The default value depends on the values of the following parameters:
+Use the first matching row for the chosen [shrink mode](#model_shrink_mode).
 
-- `--model-shrink-mode` for the Command-line version
+| Training configuration | Constant (default) | Decreasing |
+| --- | --- | --- |
+| [Posterior sampling](#posterior_sampling) | 1 / (2 × number of training objects) | Only Constant is supported |
+| [Langevin boosting](#langevin), including with monotone constraints | 0.001 | 0.01 |
+| At least one nonzero [monotone constraint](#monotone_constraints) | 0.01 | 0.2 |
+| Otherwise | 0 | 0 |
 
-- `--monotone-constraints` for the Command-line version
+For example, `monotone_constraints=[1]` and `model_shrink_rate=0` constrain the first feature while disabling shrinkage.
 
 **Supported processing units**
 
