@@ -113,7 +113,7 @@ namespace {
         const bool isAbsoluteUri = requestFlags.HasFlags(NNeh::NHttp::ERequestFlag::AbsoluteUri);
 
         const auto contentLength = GetLength(content);
-        TStringStream out;
+        TStdStringOutputStream out;
         out.Reserve(loc.Service.length() + loc.Host.length() + GetLength(urlParams) + headers.length() + contentType.length() + contentLength + (isAbsoluteUri ? (loc.Host.length() + 13) : 0) // 13 - is a max port number length + scheme length
                     + 96);                                                                                                                                                                     //just some extra space
 
@@ -143,7 +143,7 @@ namespace {
         } else {
             out << TStringBuf("\r\n");
         }
-        return std::move(out).Str();
+        return std::move(out).ToTString();
     }
 
     bool NeedGetRequestFor(TStringBuf scheme) {
