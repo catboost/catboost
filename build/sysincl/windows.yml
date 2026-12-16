@@ -397,3 +397,15 @@
     - winrt/windows.foundation.metadata.h
     - winrt/windows.graphics.capture.h
     - winrt/windows.system.h
+
+# These headers are required to host WebView2 and to use Windows OCR and JSON via C++/WinRT.
+- case_sensitive: false
+  includes:
+    - oaidl.h
+    - winrt/windows.data.json.h
+    - winrt/windows.foundation.collections.h
+    - winrt/windows.foundation.h
+    - winrt/windows.globalization.h
+    - winrt/windows.graphics.imaging.h
+    - winrt/windows.media.ocr.h
+    - winrt/windows.storage.streams.h
