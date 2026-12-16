@@ -3,7 +3,9 @@
 #include <library/cpp/testing/gtest_extensions/assertions.h>
 
 #include <library/cpp/yt/yson_string/convert.h>
+#include <library/cpp/yt/yson_string/format.h>
 
+#include <limits>
 #include <thread>
 
 namespace NYT::NYson {
@@ -41,6 +43,33 @@ TEST(TConvertTest, Basic)
     Check<TInstant>(TInstant::Now());
     Check<TDuration>(TDuration::Seconds(123));
     Check<TGuid>(TGuid::FromString("12345678-12345678-abcdabcd-fefefefe"));
+}
+
+TEST(TConvertTest, VarIntBoundaries)
+{
+    Check<i64>(std::numeric_limits<i64>::min());
+    Check<ui64>(std::numeric_limits<ui64>::max());
+    Check<TString>(TString(8192, '\0'));
+
+    TString truncated(1, NDetail::Uint64Marker);
+    truncated += '\x80';
+    EXPECT_THROW(ConvertFromYsonString<ui64>(TYsonStringBuf(truncated)), TYsonLiteralParseException);
+
+    TString overflow(1, NDetail::Int64Marker);
+    overflow += TString(9, '\x80');
+    overflow += '\x02';
+    EXPECT_THROW_MESSAGE_HAS_SUBSTR(
+        ConvertFromYsonString<i64>(TYsonStringBuf(overflow)),
+        TYsonLiteralParseException,
+        "Value is too big for varuint64");
+
+    TString wrongLength(1, NDetail::StringMarker);
+    wrongLength += '\x04'; // ZigZag-encoded length 2.
+    wrongLength += 'a';
+    EXPECT_THROW_MESSAGE_HAS_SUBSTR(
+        ConvertFromYsonString<TString>(TYsonStringBuf(wrongLength)),
+        TYsonLiteralParseException,
+        "Incorrect remaining string length");
 }
 
 TEST(TConvertTest, InRange)
