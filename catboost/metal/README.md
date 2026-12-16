@@ -410,6 +410,20 @@ ranking objectives) build histograms only for the two leaves of the latest
 split and keep every other leaf's best split; with split-score noise
 (`random_strength` and a Cosine score) all leaves are still rebuilt each round.
 
+### Categorical interactions: GPU training against CPU training
+
+GPU training, on CUDA and on Metal alike, is not the same algorithm as CPU
+training for categorical features (different CTR types and a different
+ordering scheme), and on some data CPU training is clearly better. On
+synthetic data whose target depends on the parity of two categorical
+features (4097 rows, 12 categorical features of 11 values, 35 trees of depth
+6, `max_ctr_complexity=3`, six datasets), the mean validation RMSE was 0.357
+for CPU training, 0.602 for CUDA on an RTX 3080, 0.607 for the Metal fast
+engine and 0.542 for the Metal general engine. The gap to CPU stayed with
+`model_size_reg=0`, `random_strength=0`, no bootstrap, and 150 trees (0.155
+against 0.266). Metal follows CUDA here; when a model depends on such
+interactions, compare with CPU training.
+
 ## Measured speed
 
 Seconds per boosting iteration (marginal, from a short and a long run) on an
