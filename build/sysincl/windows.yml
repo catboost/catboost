@@ -241,6 +241,7 @@
   - shlobj.h
   - shlwapi.h
   - shobjidl.h
+  - softpub.h
   - specstrings.h
   - specstrings_strict.h
   - specstrings_undef.h
@@ -329,6 +330,7 @@
   - winsvc.h
   - winspool.h
   - winternl.h
+  - wintrust.h
   - winuser.h
   - winver.h
   - winwlx.h
