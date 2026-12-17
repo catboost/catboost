@@ -94,7 +94,9 @@ TMetalEstimatedFeatures PrepareMetalEstimatedFeatures(const TTrainingDataProvide
         bank.resize(ui64(rows) * result.Features.size());
     }
     const auto& binarization = objects.GetQuantizedFeaturesInfo()->GetFloatFeatureBinarization(Max<ui32>());
-    CB_ENSURE(binarization.BorderCount <= 255, "Metal estimated features require at most 255 borders");
+    // Text and embedding features get at most 255 borders each, whatever
+    // border_count says (CUDA stops with "too many borders" beyond that).
+    const ui32 estimatedBorderCount = Min<ui32>(binarization.BorderCount, 255);
     TOnCpuGridBuilderFactory gridFactory;
     for (ui32 permutation = 0; permutation < orders.size(); ++permutation) {
         result.Estimators->ForEach([&](TEstimatorId id, const TFeatureEstimatorPtr& estimator) {
@@ -122,7 +124,7 @@ TMetalEstimatedFeatures PrepareMetalEstimatedFeatures(const TTrainingDataProvide
                     else {
                         TVector<float> sorted(values.begin(), values.end());
                         Sort(sorted);
-                        borders = gridFactory.Create(binarization.BorderSelectionType)->BuildBorders(sorted, binarization.BorderCount);
+                        borders = gridFactory.Create(binarization.BorderSelectionType)->BuildBorders(sorted, estimatedBorderCount);
                         // CUDA preserves constant estimated columns in its grid.
                         if (borders.empty()) borders.push_back(0.5f);
                     }

@@ -39,9 +39,34 @@ namespace NCB {
 
     inline TVector<double> MetalMultiOutputBias(
         TConstArrayRef<TConstArrayRef<float>> targets, TConstArrayRef<float> weights,
-        ui32 dimensions, ELossFunction objective, bool boostFromAverage)
+        ui32 dimensions, ELossFunction objective, bool boostFromAverage, bool startFromConstant = true)
     {
         TVector<double> result(dimensions, 0);
+        if (objective == ELossFunction::RMSEWithUncertainty && startFromConstant && !targets.empty() && dimensions == 2) {
+            // Like the CUDA and CPU trainers: this objective always starts from the
+            // weighted target mean and half the log variance. Starting the variance
+            // output at zero leaves the loss far from its optimum for any target
+            // that is not standardized.
+            long double weight = 0, sum = 0, squares = 0;
+            for (size_t row = 0; row < targets[0].size(); ++row) {
+                const double w = weights.empty() ? 1.0 : weights[row];
+                weight += w;
+                sum += w * targets[0][row];
+            }
+            if (weight > 0) {
+                const double mean = static_cast<double>(sum / weight);
+                for (size_t row = 0; row < targets[0].size(); ++row) {
+                    const double w = weights.empty() ? 1.0 : weights[row];
+                    squares += w * (targets[0][row] - mean) * (targets[0][row] - mean);
+                }
+                const double variance = static_cast<double>(squares / weight);
+                if (variance > 0) {
+                    result[0] = mean;
+                    result[1] = 0.5 * std::log(variance);
+                }
+            }
+            return result;
+        }
         if (boostFromAverage) {
             CB_ENSURE(objective == ELossFunction::MultiRMSE && targets.size() == dimensions,
                       "Metal multioutput boost_from_average is supported for MultiRMSE only");

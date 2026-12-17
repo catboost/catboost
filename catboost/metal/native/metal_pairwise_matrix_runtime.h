@@ -4,6 +4,7 @@
 // command submission, tree topology, leaf walk and original document weights.
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#include <cstdlib>
 #include "metal_pairwise_matrix_kernels.h"
 #include "metal_pairwise_candidate_kernels.h"
 #include "metal_leaf_matrix_kernels.h"
@@ -204,7 +205,9 @@ public:
         Require(Library!=nil,Error(error));
         for (const char* name : {"BuildGeneratedPairSelection","CountGeneratedPairSelection","ImportGeneratedPairMatrix","PreparePairMatrixPoint","GenerateBootstrapWeights","SamplePairMatrixWeights",
             "ComputePairwiseMatrixEdges","BuildPairwiseCandidateKeys","BuildPairwiseCandidateOffsets",
-            "ReducePairwiseCandidateCells","AssemblePairwiseCandidateMatrices","RegularizePairwiseSplitMatrix",
+            "ReducePairwiseCandidateCells","BuildPairwiseParentKeys","BuildPairwiseParentOffsets",
+            "ReducePairwiseCandidateCellsDirect","ReducePairwiseEdgeMaximum","AccumulatePairwiseHistogram",
+            "PrefixPairwiseHistogram","ReadPairwiseCandidateCells","AssemblePairwiseCandidateMatrices","RegularizePairwiseSplitMatrix",
             "SolveLeafMatrix","CenterPairwiseSplitSolution","ScorePairwiseSplitSolution","ExportSimplePairwiseLeaves","StorePairMatrixScores",
             "BuildPairwiseLeafKeys","BuildPairwiseCellOffsets","ReducePairwiseLeafCells","AssemblePairwiseLeafMatrix",
             "RegularizeLeafMatrix","ApplyLeafMatrixRidge","UpdateLeafMatrixPoint","ReduceLeafMatrixDirectionalDot",
@@ -266,9 +269,11 @@ public:
         Pairs=pairs;LossGroups=std::min<uint32_t>((pairs+255)/256,4096);LayoutLeaves=0;LayoutIds=nil;
     }
     void ClearStatus() { *static_cast<uint32_t*>(Status.contents)=0; }
-    void CheckStatus() const {
+    void CheckStatus() const { CheckStatusAfter(nullptr); }
+    void CheckStatusAfter(const char* stage) const {
         const uint32_t code=*static_cast<const uint32_t*>(Status.contents);
-        Require(!code,"Invalid GPU pairwise matrix state (status "+std::to_string(code)+")");
+        Require(!code,"Invalid GPU pairwise matrix state (status "+std::to_string(code)+")"+
+            (stage?std::string(" after ")+stage:std::string()));
     }
 
     // Original edges for leaves/metrics; sampled edges for a frozen weak target.
@@ -295,6 +300,20 @@ public:
             MatrixParams{Rows,Pairs,leaves,0,0,0,0,0},Pairs,false,dispatches);
     }
 
+    // CATBOOST_METAL_PAIRWISE_SORTED_TILES=1 selects the original reduction,
+    // which sorts one key per (candidate, edge) for every tile.
+    static bool HistogramCandidates() {
+        static const bool value=[]{const char* text=std::getenv("CATBOOST_METAL_PAIRWISE_HISTOGRAMS");return !(text && text[0]=='0');}();
+        return value;
+    }
+    // The candidate histograms are a scratch buffer outside the target
+    // workspace budget: 64 MiB, growing to at most 384 MiB when one feature
+    // column of a deep level needs more.
+    static uint64_t HistogramLimit() { return uint64_t(384)<<20; }
+    static bool SortedCandidateTiles() {
+        static const bool value=[]{const char* text=std::getenv("CATBOOST_METAL_PAIRWISE_SORTED_TILES");return text && text[0]=='1';}();
+        return value;
+    }
     void EncodeCandidates(id<MTLCommandBuffer> command,id<MTLBuffer> bins,id<MTLBuffer> ids,
         id<MTLBuffer> features,id<MTLBuffer> borders,id<MTLBuffer> types,uint32_t featureCount,
         uint32_t parents,bool gradientScore,float l2,float nonDiag,uint64_t* dispatches=nullptr,
@@ -309,22 +328,95 @@ public:
         const uint32_t candidateEnd=firstCandidate+candidateCount;
         LayoutLeaves=0;
         const LeafParams leaf={2*parents,0,0,0,l2,nonDiag,1e-20f,1};
-        for (uint32_t first=NextActiveCandidate(firstCandidate,candidateEnd);first<candidateEnd;) {
-            const uint32_t count=ActiveCandidateCount(first,std::min(Tile,candidateEnd-first));
+        // Candidates are reduced in blocks of consecutive feature columns.
+        // A block whose histograms fit the workspace reads every pair once
+        // per column; any other block sorts the edges by directed parent-leaf
+        // pair once per level and reduces each candidate straight from that
+        // order (CATBOOST_METAL_PAIRWISE_HISTOGRAMS=0 forces this everywhere).
+        const bool direct=!SortedCandidateTiles();
+        const auto* featureOf=static_cast<const uint32_t*>(features.contents);
+        const auto* borderOf=static_cast<const uint32_t*>(borders.contents);
+        const uint64_t parentCells=uint64_t(parents)*parents;
+        const bool histograms=direct && HistogramCandidates() && candidateCount>2 && Pairs>0;
+        uint32_t quantBit=0;
+        if (histograms) {
+            if (!Maximum) Maximum=[Device newBufferWithLength:4 options:MTLResourceStorageModeShared];
+            Require(Maximum!=nil,"Pairwise histogram allocation failed");
+            uint32_t pairBits=0;while ((1ull<<pairBits)<Pairs) ++pairBits;
+            quantBit=61-pairBits;
+            auto clear=[command blitCommandEncoder];[clear fillBuffer:Maximum range:NSMakeRange(0,4) value:0];[clear endEncoding];
+            const HistogramParams level={Rows,Pairs,parents,0,featureCount,0,uint32_t(gradientScore),0,0,0,quantBit,0};
+            Dispatch(command,"ReducePairwiseEdgeMaximum",{Edges,Maximum},level,Pairs,false,dispatches);
+        }
+        bool sorted=false;
+        for (uint32_t block=NextActiveCandidate(firstCandidate,candidateEnd);block<candidateEnd;) {
+        // One feature column at a time while the block still fits.
+        uint32_t blockEnd=block,blockFeatures=0,blockBins=0;
+        const uint32_t firstFeature=featureOf[block];
+        while (histograms && blockEnd<candidateEnd && featureOf[blockEnd]>=firstFeature && featureOf[blockEnd]<featureCount) {
+            const uint32_t feature=featureOf[blockEnd];
+            uint32_t end=blockEnd,maximumBorder=0;
+            while (end<candidateEnd && featureOf[end]==feature) { maximumBorder=std::max(maximumBorder,borderOf[end]);++end; }
+            // Candidates need not be ordered by feature: the block covers the widest span seen.
+            const uint64_t columns=std::max<uint64_t>(blockFeatures,uint64_t(feature)-firstFeature+1);
+            const uint64_t binCount=std::max<uint64_t>(blockBins,uint64_t(maximumBorder)+2);
+            if (binCount>257 || columns*Pairs>=(1ull<<31) || columns*parentCells*5>=(1ull<<31)
+                || columns*parentCells*5*binCount*16>HistogramLimit()) break;
+            blockEnd=end;blockFeatures=uint32_t(columns);blockBins=uint32_t(binCount);
+        }
+        const bool useHistogram=blockEnd>block;
+        if (!useHistogram) {
+            // The feature does not fit (or histograms are off): its candidates take the direct path.
+            const uint32_t feature=featureOf[block];
+            blockEnd=block+1;
+            while (direct && blockEnd<candidateEnd && featureOf[blockEnd]==feature) ++blockEnd;
+            if (!direct) blockEnd=candidateEnd;
+            if (direct && !sorted) {
+                const CandidateParams level={Rows,Pairs,parents,0,featureCount,0,uint32_t(gradientScore),0};
+                Dispatch(command,"BuildPairwiseParentKeys",{ids,Winners,Losers,KeyA,IndexA},level,Pairs,false,dispatches);
+                Sort->Encode(command,KeyA,IndexA,Pairs,KeyB,IndexB,dispatches);
+                Dispatch(command,"BuildPairwiseParentOffsets",{KeyB,Offsets},level,parents*parents+1,false,dispatches);
+                sorted=true;
+            }
+        } else {
+            const uint64_t bytes=uint64_t(blockFeatures)*parentCells*5*blockBins*16;
+            if (!Histogram || Histogram.length<bytes) {
+                Histogram=[Device newBufferWithLength:std::max<uint64_t>(bytes,std::min<uint64_t>(HistogramLimit(),uint64_t(64)<<20))
+                    options:MTLResourceStorageModePrivate];
+                Require(Histogram!=nil,"Pairwise histogram allocation failed");
+            }
+            auto clear=[command blitCommandEncoder];[clear fillBuffer:Histogram range:NSMakeRange(0,bytes) value:0];[clear endEncoding];
+            const HistogramParams h={Rows,Pairs,parents,0,featureCount,0,uint32_t(gradientScore),firstFeature,blockFeatures,blockBins,quantBit,0};
+            Dispatch(command,"AccumulatePairwiseHistogram",{bins,ids,Winners,Losers,Edges,Histogram,Maximum},h,blockFeatures*Pairs,false,dispatches);
+            Dispatch(command,"PrefixPairwiseHistogram",{Histogram},h,uint32_t(blockFeatures*parentCells*5),false,dispatches);
+        }
+        for (uint32_t first=NextActiveCandidate(block,blockEnd);first<blockEnd;) {
+            const uint32_t count=ActiveCandidateCount(first,std::min(Tile,blockEnd-first));
             const uint32_t entries=count*Pairs,cells=count*4*parents*parents;
             const CandidateParams p={Rows,Pairs,parents,count,featureCount,first,uint32_t(gradientScore),0};
             auto clear=[command blitCommandEncoder];[clear fillBuffer:TileStatus range:NSMakeRange(0,4ull*Tile) value:0];[clear endEncoding];
+            if (useHistogram) {
+                const HistogramParams h={Rows,Pairs,parents,count,featureCount,first,uint32_t(gradientScore),firstFeature,blockFeatures,blockBins,quantBit,0};
+                Dispatch(command,"ReadPairwiseCandidateCells",{Histogram,Cells,features,borders,types,TileStatus,Maximum},
+                    h,count*parents*parents,false,dispatches);
+            } else if (direct) {
+                Dispatch(command,"ReducePairwiseCandidateCellsDirect",{Offsets,IndexB,Edges,Cells,bins,Winners,Losers,
+                    features,borders,types,TileStatus},p,count*parents*parents,true,dispatches);
+            } else {
             Dispatch(command,"BuildPairwiseCandidateKeys",{bins,ids,Winners,Losers,features,borders,types,KeyA,IndexA,TileStatus},p,entries,false,dispatches);
             Sort->Encode(command,KeyA,IndexA,entries,KeyB,IndexB,dispatches);
             Dispatch(command,"BuildPairwiseCandidateOffsets",{KeyB,Offsets},p,cells+1,false,dispatches);
             Dispatch(command,"ReducePairwiseCandidateCells",{Offsets,IndexB,Edges,Cells},p,cells,true,dispatches);
+            }
             Dispatch(command,"AssemblePairwiseCandidateMatrices",{Cells,Gradient,Hessian,TileStatus},p,cells,false,dispatches);
             Dispatch(command,"RegularizePairwiseSplitMatrix",{Hessian,Workspace},leaf,count,true,dispatches);
             Dispatch(command,"SolveLeafMatrix",{Workspace,Gradient,Direction,TileStatus},leaf,count,true,dispatches);
             Dispatch(command,"CenterPairwiseSplitSolution",{Direction},leaf,count,true,dispatches);
             Dispatch(command,"ScorePairwiseSplitSolution",{Hessian,Gradient,Direction,TileScores},leaf,count,true,dispatches);
             Dispatch(command,"StorePairMatrixScores",{TileScores,TileStatus,Scores,Status},TileParams{first,count,leaf.Leaves,0},count,false,dispatches);
-            first=NextActiveCandidate(first+count,candidateEnd);
+            first=NextActiveCandidate(first+count,blockEnd);
+        }
+        block=NextActiveCandidate(blockEnd,candidateEnd);
         }
     }
 
@@ -344,7 +436,7 @@ public:
             SelectionParams{Candidates,featureCount,uint32_t(packedWeights),uint32_t(CandidateMask!=nil),previousScore,0,0,0},1,true,dispatches);
     }
     Selected ReadWinner() const {
-        CheckStatus();const uint32_t index=*static_cast<const uint32_t*>(SelectedIndex.contents);
+        CheckStatusAfter("split search");const uint32_t index=*static_cast<const uint32_t*>(SelectedIndex.contents);
         const float* score=static_cast<const float*>(SelectedScore.contents);
         Require(index<Candidates && std::isfinite(score[0]) && std::isfinite(score[1]),"No finite pairwise split winner");
         return {index,score[0],score[1]};
@@ -402,7 +494,7 @@ public:
             LeafParams{leaves,0,0,0,0,0,0,1},1,true,dispatches);
     }
     double ReadTrialLoss() const {
-        CheckStatus();
+        CheckStatusAfter("leaf trial");
         if (*static_cast<const uint32_t*>(TrialStatus.contents)) return std::numeric_limits<double>::infinity();
         return ReadLoss().first;
     }
@@ -418,7 +510,7 @@ public:
             MatrixParams{Rows,Pairs,leaves,0,uint32_t(supportOnly),0,0,0},LossGroups,true,dispatches);
     }
     std::pair<double,double> ReadLoss() const {
-        CheckStatus();const float* values=static_cast<const float*>(LossPartials.contents);double loss=0,mass=0;
+        CheckStatusAfter("loss reduction");const float* values=static_cast<const float*>(LossPartials.contents);double loss=0,mass=0;
         for (uint32_t i=0;i<LossGroups;++i) {
             for (uint32_t j=0;j<4;++j) Require(std::isfinite(values[4*i+j]),"Nonfinite pairwise matrix loss reduction");
             loss+=double(values[4*i])+values[4*i+2];mass+=double(values[4*i+1])+values[4*i+3];
@@ -431,6 +523,8 @@ private:
     struct SelectionParams { uint32_t Candidates,Features,Packed,R0;float Previous,R1,R2,R3; };
     struct MatrixParams { uint32_t Rows,Pairs,Leaves,LeafMethod,R0,R1,R2,R3; };
     struct CandidateParams { uint32_t Rows,Pairs,Parents,Candidates,Features,First,LeafMethod,Reserved; };
+    struct HistogramParams { uint32_t Rows,Pairs,Parents,Candidates,Features,First,LeafMethod,FeatureBase,BlockFeatures,Bins,QuantBit,Reserved; };
+    id<MTLBuffer> Histogram=nil,Maximum=nil;
     struct LeafParams { uint32_t Leaves,Diagonal,R0,R1;float L2,NonDiag,MinWeight,Step; };
     struct PointParams { uint32_t Rows,Pairs,Leaves,Shift; };
     struct TileParams { uint32_t First,Count,Leaves,SupportOnly; };

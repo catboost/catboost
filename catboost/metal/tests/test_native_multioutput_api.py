@@ -210,7 +210,6 @@ def test_native_multi_rmse_default_weighted_bias_and_quantized_outputs(tmp_path,
     ("too_many_outputs", "2.*64|64.*output"),
     ("mvs", "MVS"),
     ("ordered", "(?i)Ordered"),
-    ("categorical", "(?i)target|categorical|numeric"),
 ])
 def test_native_vector_unsupported_combinations_fail_clearly(case, match):
     dimensions = 1 if case == "one_output" else 65 if case == "too_many_outputs" else 3

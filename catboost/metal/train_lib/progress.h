@@ -40,6 +40,12 @@ namespace NCB {
             ui32 iteration,
             const TFullModel& singleTreeModel,
             TConstArrayRef<float> learnCursor = {});
+        // Fast-engine variant: the trainer supplies every cursor, so no per-tree
+        // model has to be applied on the host.
+        bool OnIterationWithCursors(
+            ui32 iteration,
+            TConstArrayRef<float> learnCursor,
+            TConstArrayRef<TConstArrayRef<float>> testCursors);
         bool ReplayIteration(
             ui32 iteration,
             const TFullModel& singleTreeModel,

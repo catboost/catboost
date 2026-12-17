@@ -112,6 +112,6 @@ def test_degenerate_topologies_and_empty_group_samples_are_valid(method,depth):
 
 
 @pytest.mark.parametrize('extra',[{'depth':0},{'leaf_estimation_iterations':2},{'depth':9},{'bootstrap_type':'Poisson'},
-    {'bootstrap_type':'MVS'},{'leaf_estimation_backtracking':'Armijo'},{'sampling_unit':'Row'},{'permutations':True},{'decay':1.1}])
+    {'leaf_estimation_backtracking':'Armijo'},{'sampling_unit':'Row'},{'permutations':True},{'decay':1.1}])
 def test_invalid_session_configuration_is_rejected(extra):
     with pytest.raises(ValueError):_yeti_pair.Session(**problem(**extra))

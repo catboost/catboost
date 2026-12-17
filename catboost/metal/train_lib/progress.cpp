@@ -53,10 +53,11 @@ namespace NCB {
                         initial.emplace_back(data.GetObjectCount(), value);
                     }
                 } else {
-                    initial = ApplyModelMulti(
+                    initial = ApplyMetalModelMulti(
                         *initModel,
-                        initModelObjects ? *initModelObjects : *data.ObjectsData,
-                        EPredictionType::InternalRawFormulaVal, 0, 0, executor);
+                        initModelObjects ? static_cast<const TObjectsDataProvider&>(*initModelObjects)
+                                         : static_cast<const TObjectsDataProvider&>(*data.ObjectsData),
+                        executor);
                 }
                 CB_ENSURE(initial.size() == approxDimension,
                     "Initial model output dimension differs from the Metal training approximation dimension");
@@ -115,9 +116,9 @@ namespace NCB {
             NPar::ILocalExecutor* executor,
             TVector<TVector<double>>* cursor)
         {
-            const auto delta = tree.ModelTrees->GetEstimatedFeatures().empty()
-                ? ApplyModelMulti(tree, *data.ObjectsData, EPredictionType::RawFormulaVal, 0, 1, executor)
-                : ApplyMetalModelWithEstimatedFeatures(tree, data, featureEstimators, executor);
+            // Falls back to the shared applier unless the tree uses estimated
+            // features or the Pool has numeric columns wider than a byte.
+            const auto delta = ApplyMetalModelWithEstimatedFeatures(tree, data, featureEstimators, executor);
             CB_ENSURE(delta.size() == cursor->size(),
                 "Unexpected Metal training progress prediction dimensions");
             for (size_t dim = 0; dim < delta.size(); ++dim) {
@@ -504,15 +505,18 @@ namespace NCB {
             ui32 iteration,
             const TFullModel& tree,
             TConstArrayRef<float> learnCursor,
-            const TMetricsAndTimeLeftHistory* restoredHistory = nullptr)
+            const TMetricsAndTimeLeftHistory* restoredHistory = nullptr,
+            const TConstArrayRef<TConstArrayRef<float>>* testCursors = nullptr)
         {
             CB_ENSURE(IterationStarted, "StartIteration must precede Metal progress updates");
             CB_ENSURE(iteration == History.TimeHistory.size(), "Metal progress iterations must be consecutive");
-            CB_ENSURE(tree.GetTreeCount() == 1 && tree.GetDimensionsCount() == ApproxDimension,
-                "Metal progress expects one tree with the configured approximation dimension per iteration");
-            const auto& scaleAndBias = tree.GetScaleAndBias();
-            CB_ENSURE(scaleAndBias.Scale == 1.0 && scaleAndBias.IsZeroBias(),
-                "Metal progress iteration models must have unit scale and zero bias");
+            if (!testCursors) {
+                CB_ENSURE(tree.GetTreeCount() == 1 && tree.GetDimensionsCount() == ApproxDimension,
+                    "Metal progress expects one tree with the configured approximation dimension per iteration");
+                const auto& scaleAndBias = tree.GetScaleAndBias();
+                CB_ENSURE(scaleAndBias.Scale == 1.0 && scaleAndBias.IsZeroBias(),
+                    "Metal progress iteration models must have unit scale and zero bias");
+            }
             ProfileInfo->AddOperation("Learn tree");
             if (restoredHistory) {
                 CB_ENSURE(iteration < restoredHistory->LearnMetricsHistory.size() &&
@@ -537,8 +541,22 @@ namespace NCB {
                 }
                 RequireLearnCursor = false;
             }
-            for (size_t test = 0; test < Data.Test.size(); ++test) {
-                AddTreeToCursor(tree, *Data.Test[test], Data.FeatureEstimators, Executor, &TestCursor[test]);
+            if (testCursors) {
+                CB_ENSURE(testCursors->size() == Data.Test.size(), "Metal test cursor count differs from the evaluation pools");
+                for (size_t test = 0; test < Data.Test.size(); ++test) {
+                    const auto cursor = (*testCursors)[test];
+                    CB_ENSURE(cursor.size() == ui64(ApproxDimension) * TestCursor[test][0].size(),
+                        "Metal test cursor size differs from the evaluation pool");
+                    for (size_t row = 0; row < TestCursor[test][0].size(); ++row) {
+                        for (ui32 dim = 0; dim < ApproxDimension; ++dim) {
+                            TestCursor[test][dim][row] = cursor[row * ApproxDimension + dim];
+                        }
+                    }
+                }
+            } else {
+                for (size_t test = 0; test < Data.Test.size(); ++test) {
+                    AddTreeToCursor(tree, *Data.Test[test], Data.FeatureEstimators, Executor, &TestCursor[test]);
+                }
             }
             ProfileInfo->AddOperation("Update approximations");
 
@@ -812,6 +830,13 @@ namespace NCB {
 
     void TMetalTrainingProgress::RestoreLearnCursor(TConstArrayRef<float> cursor) {
         Impl->RestoreLearnCursor(cursor);
+    }
+
+    bool TMetalTrainingProgress::OnIterationWithCursors(
+        ui32 iteration, TConstArrayRef<float> learnCursor, TConstArrayRef<TConstArrayRef<float>> testCursors)
+    {
+        static const TFullModel unused;
+        return Impl->OnIteration(iteration, unused, learnCursor, nullptr, &testCursors);
     }
 
     bool TMetalTrainingProgress::ReplayIteration(

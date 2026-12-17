@@ -34,6 +34,7 @@ set_property(TARGET catboost-metal-train_lib.global.wholearchive APPEND PROPERTY
 target_link_libraries(catboost-metal-train_lib.global PUBLIC ${METAL_TRAIN_LIB_DEPENDENCIES})
 target_sources(catboost-metal-train_lib.global PRIVATE
   train.cpp
+  fast_train.cpp
   trainer_env.cpp
   progress.cpp
   categorical.cpp

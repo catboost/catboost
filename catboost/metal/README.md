@@ -238,6 +238,234 @@ checks. Examples save models, source provenance, and measurements under
 ignored `.build/` directories. No NVIDIA execution or M1/M2/M4 hardware
 comparison has been performed.
 
+## Fast engine
+
+Plain training with a one-dimensional per-object objective, with symmetric or
+Lossguide trees, is handled by a second engine (`train_lib/fast_train.cpp`,
+`native/metal_fast.mm`) built for large datasets with many categorical features
+on unified memory. It is selected automatically; every other configuration
+uses the general engine described below, so no option stops working. If the
+fast engine cannot hold a dataset (memory, row count) it hands the run to the
+general engine before training starts.
+
+The GPU builds histograms from row-major packed feature words (4 or 8 bits per
+feature) in shared buffers, reduces them, derives siblings by subtraction and
+scores every candidate. The host CPU computes derivatives with CatBoost's own
+calcers, ordered CTR statistics for tree-CTR combinations, bootstrap weights,
+stable partitions, leaf values and metrics. Models are exported through the
+same converter as CUDA training, so they apply, save and load like any other
+CatBoost model. Split noise (`random_strength`) follows CUDA: one draw per
+feature per level, with the Cosine score.
+
+Covered: RMSE, Logloss, CrossEntropy, MAE, Quantile, MAPE, LogCosh, Huber,
+Expectile, Lq, Poisson, Tweedie and other one-dimensional per-object losses;
+numeric, one-hot and CTR categorical features (Borders, Buckets, FeatureFreq)
+up to any `max_ctr_complexity`; text and embedding features (through
+CatBoost's feature estimators, computed on the CPU); object weights, a
+one-dimensional baseline, evaluation sets, early stopping and custom metrics;
+bootstrap No, Bayesian, Bernoulli, Poisson and MVS; Newton, Gradient and Exact
+leaves with several estimation iterations and backtracking; Cosine and L2
+scores; depth 1 to 16. Deep trees keep a bounded number of histogram slots and
+run their last levels in tiles of leaves, which changes memory use but not
+results. Numeric features may have more than 255 borders: like CUDA, such a
+feature is stored as several byte columns of up to 255 borders each. Columns
+with two bins (bag-of-words tokens of text features, binary features) are
+stored one bit per value, and only their set bits are added to the
+histograms. With CTR feature combinations, the next level's histograms of the
+existing columns run on the GPU while the CPU fills the new CTR columns, and
+each new block of columns is submitted as soon as it is filled
+(`CATBOOST_METAL_FAST_OVERLAP=0` runs the two one after the other; the model
+is the same either way).
+
+The fast engine scales gradients and weights separately to a maximum magnitude
+of 2^17. Below 128 units it uses seeded stochastic rounding. At or above that
+threshold it rounds to nearest. The general engine takes over when more than
+1% of positive input weights fall below one unit, or when more than 1% fall
+below 128 units and those weights average less than eight units. For RMSE it
+also takes over if a majority of nonzero initial weighted residuals fall below
+one unit. These checks precede sampling and later boosting iterations.
+Extreme ranges can still reduce accuracy on either engine.
+
+For equal split scores and per-feature score noise, the fast engine uses
+column order before bit packing. Numeric columns (including slices of wide
+features) come first, followed by offline estimated and one-hot columns,
+then online estimated columns and generated CTRs. Wide float slices share
+one score noise draw. This can differ from raw
+input order across feature types and from CPU tie-breaking.
+
+`grow_policy="Lossguide"` (up to 16384 leaves) grows each tree leaf by leaf:
+the leaf with the best split is split next, the histogram of the smaller child
+is built (on the GPU for large leaves, on the host for small ones) and its
+sibling is the parent minus that child. The split search runs on the host in
+double precision. NewtonL2 and NewtonCosine scores are supported here (the
+second derivative replaces the row weight; for MAE, Quantile, MAPE and
+LogLinQuantile, which have no curvature, they equal L2 and Cosine). As on
+CUDA, leaf-wise trees use simple CTRs only (no feature combinations), a leaf
+is split only while it holds more than `min_data_in_leaf` rows, and split-score
+noise has no effect.
+
+Split scores are accumulated with compensated sums on the GPU and combined in
+double on the host, and gradients and weights are quantized with randomized
+rounding when their typical value is small relative to the largest one, so
+heavy-tailed gradients and very uneven object weights keep their influence.
+
+Categorical details follow the CUDA trainer: CTR borders are spread over the
+range of the CTR values (exact range for simple CTRs, sampled range for
+combinations) rather than over 0..1; `model_size_reg` weights CTR scores by
+the size of the table they would add, with CUDA's doc-parallel rules when
+there are no combinations and its feature-parallel rules otherwise; and
+`counter_calc_method="Full"` counts evaluation rows during training. One known
+difference: FeatureFreq counts rows and ignores object weights.
+
+Not covered, and therefore trained by the general engine: Ordered boosting,
+Depthwise and Region trees, multiclass and multi-target objectives, ranking
+and pairwise objectives, grouped data, NewtonL2 and NewtonCosine scores with
+symmetric trees, Armijo backtracking, Langevin, meta-L2 regularization, feature
+penalties, initial models, snapshots, and CTR combinations with
+`data_partition="DocParallel"`.
+
+With deterministic options (`bootstrap_type="No"`, `random_strength=0`, equal
+`border_count`) numeric training reproduces CPU and CUDA metric curves. With
+categorical features the permutations and CTR quantization differ, so quality
+is statistically equivalent rather than identical.
+
+Environment variables:
+
+| Variable | Effect |
+| --- | --- |
+| `CATBOOST_METAL_ENGINE=legacy` | Always use the general engine. |
+| `CATBOOST_METAL_FAST_PROFILE=1` | Print a per-phase profile, or the reason the fast engine was not used, to stderr. |
+| `CATBOOST_METAL_FAST_GPU_PROFILE=1` | Also split GPU time into full histograms, child histograms and scoring (slower). |
+| `CATBOOST_METAL_FAST_MAX_SLOTS=N` | Cap histogram slots (testing the tiled deep levels). |
+| `CATBOOST_METAL_FAST_BLOCK_WORDS=N` | Packed words per tree-CTR block (default 4). |
+| `CATBOOST_METAL_FAST_MAX_BLOCK_BYTES=N` | Cap the bytes of one feature block buffer (testing blocks split across buffers). |
+| `CATBOOST_METAL_FAST_GREEDY_GPU_WORK=N` | Rows x features from which a Lossguide leaf is histogrammed on the GPU (default 400000; 0 = always GPU). |
+
+Models trained by this engine carry `metal_engine=fast` in their metadata.
+`tests/test_native_fast_engine.py` holds its acceptance checks and
+`tests/test_native_cuda_parity.py` the configurations that CUDA trains and the
+general engine once refused or trained badly. The other test
+files are white-box checks of the general engine, so `tests/conftest.py` pins
+them to it; `CATBOOST_METAL_TEST_ENGINE=auto` runs them with automatic routing
+(tests that compare a general-engine run bit for bit with a plain run then
+differ by design).
+
+## Differences from CUDA training
+
+Found by running one option matrix (31 datasets, every supported loss, tree
+structure and a sweep of options, about 2,800 runs) on Metal, on CUDA
+(CatBoost 1.2.5, RTX 3080) and on the CPU:
+
+- Accepted like CUDA: every `YetiRank` mode (CUDA trains the classic objective
+  for all of them, and so does Metal, with a warning); YetiRank and
+  YetiRankPairwise relevance labels outside [0, 1]; `gpu_ram_part` and
+  `pinned_memory_size` (ignored: Metal uses unified memory); multi-target
+  objectives with categorical features (CTRs use the first target column);
+  more than 255 borders per numeric feature on both engines (each such
+  feature becomes several byte columns of up to 255 borders, as on CUDA; text
+  and embedding features keep at most 255 borders each, where CUDA can stop
+  with "too many borders").
+- RMSEWithUncertainty starts from the optimal constant (mean, half the log
+  variance) as CPU and CUDA do, and Depthwise/Lossguide/Region trees for MAE,
+  Quantile, MAPE and LogLinQuantile use the L2/Cosine score (the Newton scores
+  have no weights for these losses and produced constant trees).
+- Metal trains some configurations that CUDA 1.2.5 rejects or crashes on:
+  Depthwise/Lossguide/Region trees for MAE, MAPE, Quantile and LogLinQuantile,
+  Region trees for multi-dimensional objectives, and LogCosh.
+- Ignored like CUDA, with a warning: `max_ctr_complexity` above 1 for
+  multi-dimensional objectives, for Depthwise/Lossguide/Region trees and for
+  PairLogitPairwise, YetiRankPairwise and QueryCrossEntropy (CUDA builds
+  feature combinations only for symmetric scalar trees; models it trains for
+  these objectives hold single-feature CTRs whatever the setting, checked on
+  CatBoost 1.2.5 with an RTX 3080), and `data_partition="FeatureParallel"` for
+  multi-dimensional objectives. The CPU trainer does build combinations in
+  these cases.
+- Defaults that differ: with categorical features the general engine keeps
+  `max_ctr_complexity=1` unless it is set, while the fast engine uses CatBoost's
+  default of 4.
+- PairLogitPairwise and YetiRankPairwise read their split candidates from
+  per-column pair histograms: every pair is added once per feature column
+  (exact integer sums, so results do not depend on thread order), and all
+  candidates of the column come from prefix sums. On a 34058-row ranking test
+  set, 40 trees of depth 6 with the default 32 borders take 1.5 s for either
+  objective (RTX 3080: 2.2 s and 3.3 s). With `border_count=1024` they take
+  about 21 s against 3.2 s and 4.0 s on the RTX 3080: the per-candidate matrix
+  solve remains. `CATBOOST_METAL_PAIRWISE_HISTOGRAMS=0` restores the
+  per-candidate reduction (same models, 4 to 8 times slower), and
+  `CATBOOST_METAL_PAIRWISE_SORTED_TILES=1` the original per-tile sort. The
+  histograms use a scratch buffer of 64 MiB, at most 384 MiB; a feature
+  column that needs more at a deep level falls back to the per-candidate
+  reduction for that level.
+- Much slower than CUDA: QueryCrossEntropy, whose candidates are still reduced
+  one by one. On a 34058-row ranking test set, 40 trees of depth 6 take about
+  58 s against 2.6 to 2.9 s on the RTX 3080 (about 20 times).
+- Also slower than CUDA and the CPU: Ordered boosting combined with CTR
+  feature combinations (`max_ctr_complexity` above 1), which rebuilds its
+  permutation histories on every appended combination.
+- Not supported: more than one GPU device. YetiRankPairwise with MVS trains
+  without sampling, as on CUDA.
+
+Lossguide and Region trees on the general engine (multiclass, multi-target,
+ranking objectives) build histograms only for the two leaves of the latest
+split and keep every other leaf's best split; with split-score noise
+(`random_strength` and a Cosine score) all leaves are still rebuilt each round.
+
+### Categorical interactions: GPU training against CPU training
+
+GPU training, on CUDA and on Metal alike, is not the same algorithm as CPU
+training for categorical features (different CTR types and a different
+ordering scheme), and on some data CPU training is clearly better. On
+synthetic data whose target depends on the parity of two categorical
+features (4097 rows, 12 categorical features of 11 values, 35 trees of depth
+6, `max_ctr_complexity=3`, six datasets), the mean validation RMSE was 0.357
+for CPU training, 0.602 for CUDA on an RTX 3080, 0.607 for the Metal fast
+engine and 0.542 for the Metal general engine. The gap to CPU stayed with
+`model_size_reg=0`, `random_strength=0`, no bootstrap, and 150 trees (0.155
+against 0.266). Metal follows CUDA here; when a model depends on such
+interactions, compare with CPU training.
+
+## Measured speed
+
+Seconds per boosting iteration (marginal, from a short and a long run) on an
+Apple M6 with 32 GB, against CatBoost 1.2.5 on an RTX 3080 and against the
+same Mac's CPU. Holdout metrics agree between the three within the usual
+GPU-versus-CPU differences.
+
+Plain boosting, symmetric trees (fast engine):
+
+| Data | Metal | RTX 3080 | Mac CPU |
+| --- | ---: | ---: | ---: |
+| 900k rows x 50 numeric, depth 6 | 0.015 | 0.009 | 0.013 |
+| 900k rows x 50 numeric, depth 10 | 0.024 | 0.021 | 0.054 |
+| 450k rows, 24 features with categorical, depth 8, CTR combinations | 0.070 | 0.086 | 0.129 |
+| same, `max_ctr_complexity=1` | 0.016 | 0.027 | 0.031 |
+| 180k rows with text features, depth 6 | 0.013 | 0.066 | 0.011 |
+| 165k rows x 199 features (119 categorical), depth 12, CTR complexity 4 | 0.233 | 0.372 | 0.468 |
+| 825k rows x 199 features (119 categorical), depth 12, CTR complexity 4 | 0.96 | 0.69 | 2.47 |
+
+Other modes, 270k rows, 60 iterations (fast engine for Lossguide and Logloss,
+general engine for the rest):
+
+| Mode | Metal | RTX 3080 |
+| --- | ---: | ---: |
+| Lossguide, numeric | 0.013 | 0.183 |
+| Lossguide, categorical | 0.023 | 0.267 |
+| Depthwise, numeric | 0.015 | 0.011 |
+| Depthwise, categorical | 0.081 | 0.026 |
+| Ordered boosting, numeric | 0.071 | 0.051 |
+| Ordered boosting, categorical | 0.094 | 0.057 |
+| MultiClass, numeric | 0.069 | 0.017 |
+| MultiClass, categorical | 0.332 | 0.035 |
+| MultiRMSE / RMSEWithUncertainty | 0.033 | 0.014 |
+| YetiRank, numeric | 0.007 | 0.001 |
+| YetiRank, categorical | 0.033 | 0.013 |
+| PairLogit | 0.137 | 0.013 |
+| QuerySoftMax | 0.170 | 0.062 |
+
+The general engine is correct for these modes but is not tuned to the level
+of the fast engine: multiclass, PairLogit and categorical Depthwise training
+are several times slower per iteration than on an RTX 3080.
+
 ## Architecture and limits
 
 Persistent sessions retain GPU buffers across trees. Stable incremental row
@@ -259,7 +487,8 @@ also fit the device's maximum buffer length. Other trainers retain their own
 limits. Plain FeatureParallel stores new dynamic CTR columns in packed segments
 for each permutation. Capacity therefore depends on the encoded columns, their
 bin counts and the number of histories. The existing 512 MiB output limit,
-2²⁴-row bound and 255-border numeric limit still apply.
+2²⁴-row bound still applies; a numeric feature with more than 255 borders
+occupies one byte column per 255 borders.
 
 Native and standalone Ordered retain complete prefix cursors and whole-group
 histories for the supported scalar/query/ranking objectives. Public

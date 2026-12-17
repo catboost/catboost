@@ -66,5 +66,5 @@ def test_native_empty_weak_target_simple_and_invalid_options():
     model=CatBoostRanker().set_params(**options).fit(pool,eval_set=pool,use_best_model=False)
     np.testing.assert_array_equal(model.get_leaf_values(),0);np.testing.assert_array_equal(model.get_leaf_weights(),0)
     np.testing.assert_array_equal(model.predict(x,task_type='GPU'),0)
-    for extra in ({'depth':0},{'depth':9},{'leaf_estimation_iterations':2},{'bootstrap_type':'Poisson'},{'bootstrap_type':'MVS'},{'leaf_estimation_backtracking':'Armijo'}):
+    for extra in ({'depth':0},{'depth':9},{'leaf_estimation_iterations':2},{'bootstrap_type':'Poisson'},{'leaf_estimation_backtracking':'Armijo'}):
         with pytest.raises(CatBoostError):CatBoostRanker().set_params(**(options|extra)).fit(pool)
