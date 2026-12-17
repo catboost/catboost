@@ -676,19 +676,23 @@ class Pool(_PoolBase):
     ):
         """
         Pool is an internal data structure that is used by CatBoost.
-        You can construct Pool from list, numpy.ndarray, pandas.DataFrame, pandas.Series.
+        You can construct Pool from list, numpy.ndarray, pandas.DataFrame, pandas.Series, polars.DataFrame, scipy.sparse array or matrix or FeaturesData.
+        Loading from some resource (specified by a path with an optional scheme) is also supported.
 
         Parameters
         ----------
-        data : list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame or scipy.sparse array or matrix or FeaturesData or string or os.PathLike
+        data : list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame or scipy.sparse array or matrix or FeaturesData or str or os.PathLike
             Data source of Pool.
             SciPy sparse arrays and matrices are supported in CSR, COO, BSR, CSC, DOK and LIL formats.
             If list or numpy.ndarrays or pandas.DataFrame or pandas.Series or polars.DataFrame,
               giving 2 dimensional array like data.
-            If FeaturesData - see FeaturesData description for details, 'cat_features' and 'feature_names'
-              parameters must be equal to None in this case
-            If string or os.PathLike, giving the path to the file with data in catboost format.
+            If FeaturesData - see FeaturesData description for details,
+              'cat_features', 'text_features', 'embedding_features', 'embedding_features_data' and 'feature_names' parameters must be
+              equal to None in this case.
+            If str or os.PathLike, giving the path to the resource with data (typically a file).
               If string starts with "quantized://", the file has to contain quantized dataset saved with Pool.save().
+              If string starts with "libsvm://", the file contains data in the extended libsvm format.
+              If no schema prefix is specified the default format is a file in a delimiter-separated values format.
 
         label : list or numpy.ndarrays or pandas.DataFrame or pandas.Series or polars.DataFrame or polars.Series, optional (default=None)
             Labels data.
@@ -788,7 +792,7 @@ class Pool(_PoolBase):
               from DataFrame's column names.
             Must be None if 'data' parameter has FeaturesData type
 
-        feature_tags : json, optional (default=None)
+        feature_tags : dict, optional (default=None)
             Format:
             {'tag1':
                 {
