@@ -23,7 +23,6 @@ target_include_directories(contrib-libs-libc_compat PUBLIC
   ${PROJECT_SOURCE_DIR}/contrib/libs/libc_compat/include/ifaddrs
   ${PROJECT_SOURCE_DIR}/contrib/libs/libc_compat/reallocarray
   ${PROJECT_SOURCE_DIR}/contrib/libs/libc_compat/random
-  ${PROJECT_SOURCE_DIR}/contrib/libs/libc_compat/close_range
 )
 
 target_link_libraries(contrib-libs-libc_compat PUBLIC
@@ -39,7 +38,6 @@ target_sources(contrib-libs-libc_compat PRIVATE
   ${PROJECT_SOURCE_DIR}/contrib/libs/libc_compat/reallocarray/reallocarray.c
   ${PROJECT_SOURCE_DIR}/contrib/libs/libc_compat/random/getrandom.c
   ${PROJECT_SOURCE_DIR}/contrib/libs/libc_compat/random/getentropy.c
-  ${PROJECT_SOURCE_DIR}/contrib/libs/libc_compat/close_range/close_range.c
 )
 
 
@@ -102,14 +100,6 @@ set_property(
 set_property(
   SOURCE
   ${PROJECT_SOURCE_DIR}/contrib/libs/libc_compat/random/getentropy.c
-  APPEND
-  PROPERTY
-  COMPILE_OPTIONS
-)
-
-set_property(
-  SOURCE
-  ${PROJECT_SOURCE_DIR}/contrib/libs/libc_compat/close_range/close_range.c
   APPEND
   PROPERTY
   COMPILE_OPTIONS
