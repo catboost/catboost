@@ -330,16 +330,16 @@ class EFeaturesSelectionGrouping(Enum):
 
 def _get_features_indices(features, feature_names):
     """
-        Parameters
-        ----------
-        features :
-            must be a sequence of either integers or strings
-            if it contains strings 'feature_names' parameter must be defined and string ids from 'features'
-            must represent a subset of in 'feature_names'
+    Parameters
+    ----------
+    features :
+        must be a sequence of either integers or strings
+        if it contains strings 'feature_names' parameter must be defined and string ids from 'features'
+        must represent a subset of in 'feature_names'
 
-        feature_names :
-            A sequence of string ids for features or None.
-            Used to get feature indices for string ids in 'features' parameter
+    feature_names :
+        A sequence of string ids for features or None.
+        Used to get feature indices for string ids in 'features' parameter
     """
     if (not isinstance(features, (Sequence, np.ndarray))) or isinstance(features, (str, bytes, bytearray)):
         raise CatBoostError("feature names should be a sequence, but got " + repr(features))
@@ -359,11 +359,11 @@ def _get_features_indices(features, feature_names):
 def _check_polars_categorical_features_have_no_nulls(data, cat_features):
     """Raise an informative error for null values in polars Categorical/Enum cat_features.
 
-        Null values in categorical columns are not supported. For a polars.String column
-        (or for pandas) this is reported with a clear message, but for a polars.Enum or
-        polars.Categorical column the nulls used to reach the compiled layer and surface
-        as an opaque ``TypeError: No matching signature found`` (see issue #3106). Detect
-        the nulls here and report them the same way as the other backends.
+    Null values in categorical columns are not supported. For a polars.String column
+    (or for pandas) this is reported with a clear message, but for a polars.Enum or
+    polars.Categorical column the nulls used to reach the compiled layer and surface
+    as an opaque ``TypeError: No matching signature found`` (see issue #3106). Detect
+    the nulls here and report them the same way as the other backends.
     """
     if (not isinstance(data, pl.DataFrame)) or (not cat_features):
         return
