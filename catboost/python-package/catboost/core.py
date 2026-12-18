@@ -742,7 +742,7 @@ class Pool(_PoolBase):
             the index of loser object in the training set.
             If string or os.PathLike, giving the path to the file with pairs description.
 
-        graph: list or numpy.ndarray or pandas.DataFrame or polars.DataFrame or string or os.PathLike
+        graph : list or numpy.ndarray or pandas.DataFrame or polars.DataFrame or string or os.PathLike
             The graph description.
             ...
 
@@ -780,7 +780,7 @@ class Pool(_PoolBase):
             Baseline for each instance.
             If not None, giving 2 dimensional array like data.
 
-        timestamp: list or numpy.ndarray or polars.Series, optional (default=None)
+        timestamp : list or numpy.ndarray or polars.Series, optional (default=None)
             Timestamp for each instance.
             Should be a non-negative integer.
             Useful for sorting a learning dataset by this field during training.
@@ -810,10 +810,12 @@ class Pool(_PoolBase):
             Thread count for data processing.
             If -1, then the number of threads is set to the number of CPU cores.
 
-        log_cout: output stream or callback for logging (default=None)
+        log_cout : stream or callback (default=None)
+            Output stream or callback for logging
             If None is specified, sys.stdout is used
 
-        log_cerr: error stream or callback for logging (default=None)
+        log_cerr : stream or callback (default=None)
+            Error stream or callback for logging
             If None is specified, sys.stderr is used
 
         """
@@ -1310,7 +1312,8 @@ class Pool(_PoolBase):
             The number of partitions in numeric features binarization. Used in the preliminary calculation.
             range: [1,65535] on CPU, [1,255] on GPU
 
-        max_bin : float, synonym for border_count.
+        max_bin : int
+            Synonym for `border_count`.
 
         feature_border_type : string, [default='GreedyLogSum']
             The binarization mode in numeric features binarization. Used in the preliminary calculation.
@@ -1343,7 +1346,9 @@ class Pool(_PoolBase):
                 - 'CPU'
                 - 'GPU'
 
-        used_ram_limit=None
+        used_ram_limit : int, optional
+            Limit used main RAM by the specified amount of bytes
+            If this parameter is not specificed use all available main RAM.
 
         random_seed : int, [default=None]
             The random seed used for data sampling.
@@ -1758,8 +1763,10 @@ def stringify_builtin_metrics_list(metrics):
 
 def _get_loss_function_for_train(params, estimator_type, train_pool):
     """
-        estimator_type must be 'classifier', 'regressor', 'ranker' or None
-        train_pool must be Pool
+    Parameters
+    ----------
+    estimator_type : {'classifier', 'regressor', 'ranker'}
+    train_pool : Pool
     """
 
     loss_function_param = params.get('loss_function')
@@ -2214,7 +2221,7 @@ class _CatBoostBase(object):
         Returns
         -------
         tree_leaf_counts : 1d-array of numpy.uint32 of size tree_count_.
-        tree_leaf_counts[i] equals to the number of leafs in i-th tree of the ensemble.
+            tree_leaf_counts[i] equals to the number of leafs in i-th tree of the ensemble.
         '''
         return self._object._get_tree_leaf_counts()
 
@@ -2222,9 +2229,10 @@ class _CatBoostBase(object):
         '''
         Returns
         -------
-        leaf_values : 1d-array of leaf values for all trees.
-        Value corresponding to j-th leaf of i-th tree is at position
-        sum(get_tree_leaf_counts()[:i]) + j (leaf and tree indexing starts from zero).
+        leaf_values : 1d-array
+            1d-array of leaf values for all trees.
+            Value corresponding to j-th leaf of i-th tree is at position
+            sum(get_tree_leaf_counts()[:i]) + j (leaf and tree indexing starts from zero).
         '''
         return self._object._get_leaf_values()
 
@@ -2232,9 +2240,10 @@ class _CatBoostBase(object):
         '''
         Returns
         -------
-        leaf_weights : 1d-array of leaf weights for all trees.
-        Weight of j-th leaf of i-th tree is at position
-        sum(get_tree_leaf_counts()[:i]) + j (leaf and tree indexing starts from zero).
+        leaf_weights : 1d-array
+            1d-array of leaf weights for all trees.
+            Weight of j-th leaf of i-th tree is at position
+            sum(get_tree_leaf_counts()[:i]) + j (leaf and tree indexing starts from zero).
         '''
         return self._object._get_leaf_weights()
 
@@ -2257,7 +2266,8 @@ class _CatBoostBase(object):
 
         Parameters
         ----------
-        feature_names: 1-d array of strings with new feature names in the same order as in the training dataset
+        feature_names : 1-d array of str
+            new feature names in the same order as in the training dataset
         '''
         self._object._set_feature_names(feature_names)
 
@@ -2887,12 +2897,12 @@ class CatBoost(_CatBoostBase):
             If not None, giving the list of Categ columns indices.
             Use only if X is not catboost.Pool and not catboost.FeaturesData
 
-        text_features: list or numpy.ndarray, optional (default=None)
-            If not none, giving the list of Text columns indices.
+        text_features : list or numpy.ndarray, optional (default=None)
+            If not None, giving the list of Text columns indices.
             Use only if X is not catboost.Pool and not catboost.FeaturesData
 
-        embedding_features: list or numpy.ndarray, optional (default=None)
-            If not none, giving the list of Embedding columns indices.
+        embedding_features : list or numpy.ndarray, optional (default=None)
+            If not None, giving the list of Embedding columns indices.
             Use only if X is not catboost.Pool and not catboost.FeaturesData
 
         pairs : list or numpy.ndarray or pandas.DataFrame or polars.DataFrame
@@ -2975,7 +2985,7 @@ class CatBoost(_CatBoostBase):
         snapshot_file : string or os.PathLike, [default=None]
             Learn progress snapshot file path, if None will use default filename
 
-        snapshot_interval: int, [default=600]
+        snapshot_interval : int, [default=600]
             Interval between saving snapshots (seconds)
 
         init_model : CatBoost class or string or os.PathLike, [default=None]
@@ -2997,10 +3007,12 @@ class CatBoost(_CatBoostBase):
             Callbacks are invoked in the listed order; the callbacks after the one that returned False are skipped.
             Supported only for training on CPU.
 
-        log_cout: output stream or callback for logging (default=None)
+        log_cout : stream or callback (default=None)
+            Output stream or callback for logging
             If None is specified, sys.stdout is used
 
-        log_cerr: error stream or callback for logging (default=None)
+        log_cerr : stream or callback (default=None)
+            Error stream or callback for logging
             If None is specified, sys.stderr is used
 
         Returns
@@ -3065,10 +3077,10 @@ class CatBoost(_CatBoostBase):
             - 'RMSEWithUncertainty': return standard deviation for RMSEWithUncertainty loss function
               (logarithm of the standard deviation is returned by default).
 
-        ntree_start: int, optional (default=0)
+        ntree_start : int, optional (default=0)
             Model is applied on the interval [ntree_start, ntree_end) (zero-based indexing).
 
-        ntree_end: int, optional (default=0)
+        ntree_end : int, optional (default=0)
             Model is applied on the interval [ntree_start, ntree_end) (zero-based indexing).
             If value equals to 0 this parameter is ignored and ntree_end equal to tree_count_.
 
@@ -3135,11 +3147,11 @@ class CatBoost(_CatBoostBase):
                 k-th virtEnsemle consists of trees [0, T/2] + [T/2 + T/(2V) * k, T/2 + T/(2V) * (k + 1)]  * constant.
             - 'TotalUncertainty': see returned predictions format in 'Returns' part
 
-        ntree_end: int, optional (default=0)
+        ntree_end : int, optional (default=0)
             Model is applied on the interval [ntree_start, ntree_end) (zero-based indexing).
             If value equals to 0 this parameter is ignored and ntree_end equal to tree_count_.
 
-        virtual_ensembles_count: int, optional (default=10)
+        virtual_ensembles_count : int, optional (default=10)
             virtual ensembles count for 'TotalUncertainty' and 'VirtEnsembles' prediction types.
 
         thread_count : int (default=-1)
@@ -3203,14 +3215,14 @@ class CatBoost(_CatBoostBase):
             - 'RMSEWithUncertainty': return standard deviation for RMSEWithUncertainty loss function
               (logarithm of the standard deviation is returned by default).
 
-        ntree_start: int, optional (default=0)
+        ntree_start : int, optional (default=0)
             Model is applied on the interval [ntree_start, ntree_end) with the step eval_period (zero-based indexing).
 
-        ntree_end: int, optional (default=0)
+        ntree_end : int, optional (default=0)
             Model is applied on the interval [ntree_start, ntree_end) with the step eval_period (zero-based indexing).
             If value equals to 0 this parameter is ignored and ntree_end equal to tree_count_.
 
-        eval_period: int, optional (default=1)
+        eval_period : int, optional (default=1)
             Model is applied on the interval [ntree_start, ntree_end) with the step eval_period (zero-based indexing).
 
         thread_count : int (default=-1)
@@ -3256,16 +3268,17 @@ class CatBoost(_CatBoostBase):
             If data is a simple list (not list of lists) or a one-dimensional numpy.ndarray it is interpreted
             as a list of features for a single object.
 
-        ntree_start: int, optional (default=0)
+        ntree_start : int, optional (default=0)
             Index of first tree for which leaf indexes will be calculated (zero-based indexing).
 
-        ntree_end: int, optional (default=0)
+        ntree_end : int, optional (default=0)
             Index of the tree after last tree for which leaf indexes will be calculated (zero-based indexing).
             If value equals to 0 this parameter is ignored and ntree_end equal to tree_count_.
 
         Returns
         -------
-        leaf_indexes : generator. For each object in pool yields one-dimensional numpy.ndarray of leaf indexes.
+        leaf_indexes : generator
+            For each object in pool yields one-dimensional numpy.ndarray of leaf indexes.
         """
         return self._iterate_leaf_indexes(data, ntree_start, ntree_end)
 
@@ -3287,10 +3300,10 @@ class CatBoost(_CatBoostBase):
             If data is a simple list (not list of lists) or a one-dimensional numpy.ndarray it is interpreted
             as a list of features for a single object.
 
-        ntree_start: int, optional (default=0)
+        ntree_start : int, optional (default=0)
             Index of first tree for which leaf indexes will be calculated (zero-based indexing).
 
-        ntree_end: int, optional (default=0)
+        ntree_end : int, optional (default=0)
             Index of the tree after last tree for which leaf indexes will be calculated (zero-based indexing).
             If value equals to 0 this parameter is ignored and ntree_end equal to tree_count_.
 
@@ -3304,7 +3317,7 @@ class CatBoost(_CatBoostBase):
 
         Returns
         -------
-        leaf_indexes : 2-dimensional numpy.ndarray of numpy.uint32 with shape (object count, ntree_end - ntree_start).
+        leaf_indexes : 2-dimensional numpy.ndarray of numpy.uint32 with shape (object count, ntree_end - ntree_start)
             i-th row is an array of leaf indexes for i-th object.
         """
         return self._calc_leaf_indexes(data, ntree_start, ntree_end, thread_count, verbose)
@@ -3358,14 +3371,14 @@ class CatBoost(_CatBoostBase):
         metrics : list of strings or catboost.metrics.BuiltinMetric
             List of evaluated metrics.
 
-        ntree_start: int, optional (default=0)
+        ntree_start : int, optional (default=0)
             Model is applied on the interval [ntree_start, ntree_end) (zero-based indexing).
 
-        ntree_end: int, optional (default=0)
+        ntree_end : int, optional (default=0)
             Model is applied on the interval [ntree_start, ntree_end) (zero-based indexing).
             If value equals to 0 this parameter is ignored and ntree_end equal to tree_count_.
 
-        eval_period: int, optional (default=1)
+        eval_period : int, optional (default=1)
             Model is applied on the interval [ntree_start, ntree_end) with the step eval_period (zero-based indexing).
 
         thread_count : int (default=-1)
@@ -3383,15 +3396,18 @@ class CatBoost(_CatBoostBase):
         plot_file : file-like or str, optional (default=None)
             If not None, save train and eval error graphs to file
 
-        log_cout: output stream or callback for logging (default=None)
+        log_cout : stream or callback (default=None)
+            Output stream or callback for logging
             If None is specified, sys.stdout is used
 
-        log_cerr: error stream or callback for logging (default=None)
+        log_cerr : stream or callback (default=None)
+            Error stream or callback for logging
             If None is specified, sys.stderr is used
 
         Returns
         -------
-        prediction : dict: metric -> array of shape [(ntree_end - ntree_start) / eval_period]
+        prediction : dict
+            dict: metric -> array of shape [(ntree_end - ntree_start) / eval_period]
         """
         return self._eval_metrics(data, metrics, ntree_start, ntree_end, eval_period, thread_count, _get_train_dir(self._init_params), tmp_dir, plot, plot_file, log_cout, log_cerr)
 
@@ -3401,7 +3417,7 @@ class CatBoost(_CatBoostBase):
 
         Parameters
         ----------
-        model: CatBoost model
+        model : CatBoost model
             Another model to draw metrics
 
         data : catboost.Pool
@@ -3410,14 +3426,14 @@ class CatBoost(_CatBoostBase):
         metrics : list of strings or catboost.metrics.BuiltinMetric
             List of evaluated metrics.
 
-        ntree_start: int, optional (default=0)
+        ntree_start : int, optional (default=0)
             Model is applied on the interval [ntree_start, ntree_end) (zero-based indexing).
 
-        ntree_end: int, optional (default=0)
+        ntree_end : int, optional (default=0)
             Model is applied on the interval [ntree_start, ntree_end) (zero-based indexing).
             If value equals to 0 this parameter is ignored and ntree_end equal to tree_count_.
 
-        eval_period: int, optional (default=1)
+        eval_period : int, optional (default=1)
             Model is applied on the interval [ntree_start, ntree_end) with the step eval_period (zero-based indexing).
 
         thread_count : int (default=-1)
@@ -3432,10 +3448,12 @@ class CatBoost(_CatBoostBase):
         plot_file : file-like or str, optional (default=None)
             If not None, save eval error graphs to file
 
-        log_cout: output stream or callback for logging (default=None)
+        log_cout : stream or callback (default=None)
+            Output stream or callback for logging
             If None is specified, sys.stdout is used
 
-        log_cerr: error stream or callback for logging (default=None)
+        log_cerr : stream or callback (default=None)
+            Error stream or callback for logging
             If None is specified, sys.stderr is used
         """
 
@@ -3474,7 +3492,7 @@ class CatBoost(_CatBoostBase):
             Same as in eval_metrics except data
         Returns
         -------
-            BatchMetricCalcer object
+        BatchMetricCalcer
 
         Usage example
         -------
@@ -3584,22 +3602,24 @@ class CatBoost(_CatBoostBase):
             used only for ShapInteractionValues type
             Calculate SHAP Interaction Values between pair of features feature_idx_1 and feature_idx_2 for every object
 
-        reference_data: catboost.Pool or None
+        reference_data : catboost.Pool or None
             Reference data for Independent Tree SHAP values from https://arxiv.org/abs/1905.04610v1
             if type == 'ShapValues' and reference_data is not None, then Independent Tree SHAP values are calculated
 
-        sage_n_samples: int, optional (default=32)
+        sage_n_samples : int, optional (default=32)
             Number of outer samples used in SAGE values approximation algorithm
-        sage_batch_size: int, optional (default=min(512, number of samples in dataset))
+        sage_batch_size : int, optional (default=min(512, number of samples in dataset))
             Number of samples used on each step of SAGE values approximation algorithm
-        sage_detect_convergence: bool, optional (default=False)
+        sage_detect_convergence : bool, optional (default=False)
             If set True, sage values calculation will be stopped either when sage values converge
             or when sage_n_samples iterations of algorithm pass
 
-        log_cout: output stream or callback for logging (default=None)
+        log_cout : stream or callback (default=None)
+            Output stream or callback for logging
             If None is specified, sys.stdout is used
 
-        log_cerr: error stream or callback for logging (default=None)
+        log_cerr : stream or callback (default=None)
+            Error stream or callback for logging
             If None is specified, sys.stderr is used
 
         Returns
@@ -3765,10 +3785,12 @@ class CatBoost(_CatBoostBase):
 
         ostr_type : string, deprecated, use type instead
 
-        log_cout: output stream or callback for logging (default=None)
+        log_cout : stream or callback (default=None)
+            Output stream or callback for logging
             If None is specified, sys.stdout is used
 
-        log_cerr: error stream or callback for logging (default=None)
+        log_cerr : stream or callback (default=None)
+            Error stream or callback for logging
             If None is specified, sys.stderr is used
 
         Returns
@@ -3799,9 +3821,9 @@ class CatBoost(_CatBoostBase):
 
         Parameters
         ----------
-        ntree_end: int
+        ntree_end : int
             Leave the trees with indices from the interval [ntree_start, ntree_end) (zero-based indexing).
-        ntree_start: int, optional (default=0)
+        ntree_start : int, optional (default=0)
             Leave the trees with indices from the interval [ntree_start, ntree_end) (zero-based indexing).
         """
         if ntree_start > ntree_end:
@@ -3937,8 +3959,10 @@ class CatBoost(_CatBoostBase):
 
     def get_borders(self):
         """
-        Return map feature_index: borders for float features.
-
+        Returns
+        -------
+        dict
+            map feature_index: borders for float features.
         """
         return self._get_borders()
 
@@ -3964,15 +3988,16 @@ class CatBoost(_CatBoostBase):
         """
         To use this function, you should install plotly.
 
-        data: numpy.ndarray or pandas.DataFrame or polars.DataFrame or catboost.Pool
-        features_to_change: list-like with int (for indices) or str (for names) elements
+        data : numpy.ndarray or pandas.DataFrame or polars.DataFrame or catboost.Pool
+        features_to_change : list-like with int (for indices) or str (for names) elements
             Numerical features indices or names in `data` for which you want to vary prediction value.
-        plot: bool
+        plot : bool
             Plot predictions.
-        plot_file: str
+        plot_file : str
             Output file for plot predictions.
         Returns
         -------
+        list
             List of list of predictions for all buckets for all samples in data
         """
 
@@ -4069,14 +4094,14 @@ class CatBoost(_CatBoostBase):
     def plot_partial_dependence(self, data, features, plot=True, plot_file=None, thread_count=-1):
         """
         To use this function, you should install plotly.
-        data: numpy.ndarray or pandas.DataFrame or polars.DataFrame or catboost.Pool
-        features: int, str, list<int>, tuple<int>, list<string>, tuple<string>
+        data : numpy.ndarray or pandas.DataFrame or polars.DataFrame or catboost.Pool
+        features : int, str, list<int>, tuple<int>, list<string>, tuple<string>
             Float features to calculate partial dependence for. Number of features should be 1 or 2.
-        plot: bool
+        plot : bool
             Plot predictions.
-        plot_file: str
+        plot_file : str
             Output file for plot predictions.
-        thread_count: int
+        thread_count : int
             Number of threads to use. If -1 use maximum available number of threads.
         Returns
         -------
@@ -4193,31 +4218,31 @@ class CatBoost(_CatBoostBase):
 
         Parameters
         ----------
-        data: numpy.ndarray or pandas.DataFrame or polars.DataFrame or catboost. Pool or dict {'pool_name': pool} if you want several pools
+        data : numpy.ndarray or pandas.DataFrame or polars.DataFrame or catboost. Pool or dict {'pool_name': pool} if you want several pools
             Data to compute statistics on
-        target: numpy.ndarray or pandas.Series or polars.Series or dict {'pool_name': target} if you want several pools or None
+        target : numpy.ndarray or pandas.Series or polars.Series or dict {'pool_name': target} if you want several pools or None
             Target corresponding to data
             Use only if data is not catboost.Pool.
-        feature: None, int, string, or list of int or strings
+        feature : None, int, string, or list of int or strings
             Features indexes or names in pd.DataFrame for which you want to get statistics.
             None, if you need statistics for all features.
-        prediction_type: str
+        prediction_type : str
             Prediction type used for counting mean_prediction: 'Class', 'Probability' or 'RawFormulaVal'.
             If not specified, is derived from the model.
-        cat_feature_values: list or numpy.ndarray or pandas.Series or
+        cat_feature_values : list or numpy.ndarray or pandas.Series or
                             dict: int or string to list or numpy.ndarray or pandas.Series
             Contains categorical feature values you need to get statistics on.
             Use dict, when parameter 'feature' is a list to specify cat values for different features.
             When parameter 'feature' is int or str, you can just pass list of cat values.
-        plot: bool
+        plot : bool
             Plot statistics.
-        max_cat_features_on_plot: int
+        max_cat_features_on_plot : int
             If categorical feature takes more than max_cat_features_on_plot different unique values,
             output result on several plots, not more than max_cat_features_on_plot feature values on each.
             Used only if plot=True or plot_file is not None.
-        thread_count: int
+        thread_count : int
             Number of threads to use for getting statistics.
-        plot_file: str
+        plot_file : str
             Output file for plot statistics.
 
         Returns
@@ -4538,23 +4563,23 @@ class CatBoost(_CatBoostBase):
 
         Parameters
         ----------
-        param_grid: dict or list of dictionaries
+        param_grid : dict or list of dictionaries
             Dictionary with parameters names (string) as keys and lists of parameter settings
             to try as values, or a list of such dictionaries, in which case the grids spanned by each
             dictionary in the list are explored.
             This enables searching over any sequence of parameter settings.
 
-        X: numpy.ndarray or pandas.DataFrame or polars.DataFrame or catboost.Pool
+        X : numpy.ndarray or pandas.DataFrame or polars.DataFrame or catboost.Pool
             Data to compute statistics on
 
-        y: list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame or polars.Series, optional (default=None)
+        y : list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame or polars.Series, optional (default=None)
             Labels of the training data.
             If not None, can be a single- or two- dimensional array with either:
               - numerical values - for regression (including multiregression), ranking and binary classification problems
               - class labels (boolean, integer or string) - for classification (including multiclassification) problems
             Use only if X is not catboost.Pool and does not point to a file.
 
-        cv: int, cross-validation generator or an iterable, optional (default=None)
+        cv : int, cross-validation generator or an iterable, optional (default=None)
             Determines the cross-validation splitting strategy. Possible inputs for cv are:
             - None, to use the default 3-fold cross validation,
             - integer, to specify the number of folds in a (Stratified)KFold
@@ -4562,13 +4587,13 @@ class CatBoost(_CatBoostBase):
                 (https://scikit-learn.org/stable/modules/classes.html#splitter-classes)
             - An iterable yielding (train, test) splits as arrays of indices.
 
-        partition_random_seed: int, optional (default=0)
+        partition_random_seed : int, optional (default=0)
             Use this as the seed value for random permutation of the data.
             Permutation is performed before splitting the data for cross validation.
             Each seed generates unique data splits.
             Used only when cv is None or int.
 
-        search_by_train_test_split: bool, optional (default=True)
+        search_by_train_test_split : bool, optional (default=True)
             If True, source dataset is splitted into train and test parts, models are trained
             on the train part and parameters are compared by loss function score on the test part.
             After that, if calc_cv_statistics=true, statistics on metrics are calculated
@@ -4577,24 +4602,24 @@ class CatBoost(_CatBoostBase):
             If False, every iteration of grid search evaluates results on cross-validation.
             It is recommended to set parameter to True for large datasets, and to False for small datasets.
 
-        calc_cv_statistics: bool, optional (default=True)
+        calc_cv_statistics : bool, optional (default=True)
             The parameter determines whether quality should be estimated.
             using cross-validation with the found best parameters. Used only when search_by_train_test_split=True.
 
-        refit: bool (default=True)
+        refit : bool (default=True)
             Refit an estimator using the best found parameters on the whole dataset.
 
-        shuffle: bool, optional (default=True)
+        shuffle : bool, optional (default=True)
             Shuffle the dataset objects before parameters searching.
 
-        stratified: bool, optional (default=None)
+        stratified : bool, optional (default=None)
             Perform stratified sampling. True for classification and False otherwise.
             Currently supported only for final cross-validation.
 
-        train_size: float, optional (default=0.8)
+        train_size : float, optional (default=0.8)
             Should be between 0.0 and 1.0 and represent the proportion of the dataset to include in the train split.
 
-        verbose: bool or int, optional (default=True)
+        verbose : bool or int, optional (default=True)
             If verbose is int, it determines the frequency of writing metrics to output
             verbose==True is equal to verbose==1
             When verbose==False, there is no messages
@@ -4605,10 +4630,12 @@ class CatBoost(_CatBoostBase):
         plot_file : file-like or str, optional (default=None)
             If not None, save train and eval error for every set of parameters to file
 
-        log_cout: output stream or callback for logging (default=None)
+        log_cout : stream or callback (default=None)
+            Output stream or callback for logging
             If None is specified, sys.stdout is used
 
-        log_cerr: error stream or callback for logging (default=None)
+        log_cerr : stream or callback (default=None)
+            Error stream or callback for logging
             If None is specified, sys.stderr is used
 
         Returns
@@ -4649,22 +4676,22 @@ class CatBoost(_CatBoostBase):
 
         Parameters
         ----------
-        param_distributions: dict
+        param_distributions : dict
             Dictionary with parameters names (string) as keys and distributions or lists of parameters to try.
             Distributions must provide a rvs method for sampling (such as those from scipy.stats.distributions).
             If a list is given, it is sampled uniformly.
 
-        X: numpy.ndarray or pandas.DataFrame or polars.DataFrame or catboost.Pool
+        X : numpy.ndarray or pandas.DataFrame or polars.DataFrame or catboost.Pool
             Data to compute statistics on
 
-        y: list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame or polars.Series, optional (default=None)
+        y : list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame or polars.Series, optional (default=None)
             Labels of the training data.
             If not None, can be a single- or two- dimensional array with either:
               - numerical values - for regression (including multiregression), ranking and binary classification problems
               - class labels (boolean, integer or string) - for classification (including multiclassification) problems
             Use only if X is not catboost.Pool and does not point to a file.
 
-        cv: int, cross-validation generator or an iterable, optional (default=None)
+        cv : int, cross-validation generator or an iterable, optional (default=None)
             Determines the cross-validation splitting strategy. Possible inputs for cv are:
             - None, to use the default 3-fold cross validation,
             - integer, to specify the number of folds in a (Stratified)KFold
@@ -4672,17 +4699,17 @@ class CatBoost(_CatBoostBase):
                 (https://scikit-learn.org/stable/modules/classes.html#splitter-classes)
             - An iterable yielding (train, test) splits as arrays of indices.
 
-        n_iter: int
+        n_iter : int
             Number of parameter settings that are sampled.
             n_iter trades off runtime vs quality of the solution.
 
-        partition_random_seed: int, optional (default=0)
+        partition_random_seed : int, optional (default=0)
             Use this as the seed value for random permutation of the data.
             Permutation is performed before splitting the data for cross validation.
             Each seed generates unique data splits.
             Used only when cv is None or int.
 
-        search_by_train_test_split: bool, optional (default=True)
+        search_by_train_test_split : bool, optional (default=True)
             If True, source dataset is splitted into train and test parts, models are trained
             on the train part and parameters are compared by loss function score on the test part.
             After that, if calc_cv_statistics=true, statistics on metrics are calculated
@@ -4691,24 +4718,24 @@ class CatBoost(_CatBoostBase):
             If False, every iteration of grid search evaluates results on cross-validation.
             It is recommended to set parameter to True for large datasets, and to False for small datasets.
 
-        calc_cv_statistics: bool, optional (default=True)
+        calc_cv_statistics : bool, optional (default=True)
             The parameter determines whether quality should be estimated.
             using cross-validation with the found best parameters. Used only when search_by_train_test_split=True.
 
-        refit: bool (default=True)
+        refit : bool (default=True)
             Refit an estimator using the best found parameters on the whole dataset.
 
-        shuffle: bool, optional (default=True)
+        shuffle : bool, optional (default=True)
             Shuffle the dataset objects before parameters searching.
 
-        stratified: bool, optional (default=None)
+        stratified : bool, optional (default=None)
             Perform stratified sampling. True for classification and False otherwise.
             Currently supported only for cross-validation.
 
-        train_size: float, optional (default=0.8)
+        train_size : float, optional (default=0.8)
             Should be between 0.0 and 1.0 and represent the proportion of the dataset to include in the train split.
 
-        verbose: bool or int, optional (default=True)
+        verbose : bool or int, optional (default=True)
             If verbose is int, it determines the frequency of writing metrics to output
             verbose==True is equal to verbose==1
             When verbose==False, there is no messages
@@ -4719,10 +4746,12 @@ class CatBoost(_CatBoostBase):
         plot_file : file-like or str, optional (default=None)
             If not None, save train and eval error for every set of parameters to file
 
-        log_cout: output stream or callback for logging (default=None)
+        log_cout : stream or callback (default=None)
+            Output stream or callback for logging
             If None is specified, sys.stdout is used
 
-        log_cerr: error stream or callback for logging (default=None)
+        log_cerr : stream or callback (default=None)
+            Error stream or callback for logging
             If None is specified, sys.stderr is used
 
         Returns
@@ -4829,10 +4858,12 @@ class CatBoost(_CatBoostBase):
         plot_file : file-like or str, optional (default=None)
             If not None, save train and eval error graphs to file
 
-        log_cout: output stream or callback for logging (default=None)
+        log_cout : stream or callback (default=None)
+            Output stream or callback for logging
             If None is specified, sys.stdout is used
 
-        log_cerr: error stream or callback for logging (default=None)
+        log_cerr : stream or callback (default=None)
+            Error stream or callback for logging
             If None is specified, sys.stderr is used
 
         grouping : EFeaturesSelectionGrouping or string, optional (default=Individual)
@@ -5060,10 +5091,10 @@ class CatBoostClassifier(CatBoost):
         Can be used only with eval_set.
     best_model_min_trees : int, [default=None]
         The minimal number of trees the best model should have.
-    verbose: bool
+    verbose : bool
         When set to True, logging_level is set to 'Verbose'.
         When set to False, logging_level is set to 'Silent'.
-    silent: bool, synonym for verbose
+    silent : bool, synonym for verbose
     logging_level : string, [default='Verbose']
         Possible values:
             - 'Silent'
@@ -5072,7 +5103,7 @@ class CatBoostClassifier(CatBoost):
             - 'Debug'
     metric_period : int, [default=1]
         The frequency of iterations to print the information to stdout. The value should be a positive integer.
-    simple_ctr: list of strings, [default=None]
+    simple_ctr : list of strings, [default=None]
         Binarization settings for categorical features.
             Format : see documentation
             Example: ['Borders:CtrBorderCount=5:Prior=0:Prior=0.5', 'BinarizedTargetMeanValue:TargetBorderCount=10:TargetBorderType=MinEntropy', ...]
@@ -5087,9 +5118,9 @@ class CatBoostClassifier(CatBoost):
                 - 'FloatTargetMeanValue'
                 - 'FeatureFreq'
             Number_of_borders, binarization type, target borders and binarizations, priors are optional parametrs
-    combinations_ctr: list of strings, [default=None]
-    per_feature_ctr: list of strings, [default=None]
-    ctr_target_border_count: int, [default=None]
+    combinations_ctr : list of strings, [default=None]
+    per_feature_ctr : list of strings, [default=None]
+    ctr_target_border_count : int, [default=None]
         Maximum number of borders used in target binarization for categorical features that need it.
         If TargetBorderCount is specified in 'simple_ctr', 'combinations_ctr' or 'per_feature_ctr' option it
         overrides this value.
@@ -5117,7 +5148,7 @@ class CatBoostClassifier(CatBoost):
         (do not perform a random permutation of the dataset at the preprocessing stage).
     allow_const_label : bool, [default=False]
         To allow the constant label value in dataset.
-    target_border: float, [default=None]
+    target_border : float, [default=None]
         Border for target binarization.
     classes_count : int, [default=None]
         The upper limit for the numeric class label.
@@ -5139,7 +5170,7 @@ class CatBoostClassifier(CatBoost):
         Enables automatic class weights calculation. Possible values:
             - Balanced  # weight = maxSummaryClassWeight / summaryClassWeight, statistics determined from the train dataset
             - SqrtBalanced  # weight = sqrt(maxSummaryClassWeight / summaryClassWeight)
-    class_names: list of strings, [default=None]
+    class_names : list of strings, [default=None]
         Class names. Allows to redefine the default values for class labels (integer numbers).
         If several of 'classes_count', 'class_weights', 'class_names' parameters are defined
         the numbers of classes specified by each of them must be equal.
@@ -5163,7 +5194,7 @@ class CatBoostClassifier(CatBoost):
         The directory in which you want to record generated in the process of learning files.
     custom_metric : string or list of strings, [default=None]
         To use your own metric function.
-    custom_loss: alias to custom_metric
+    custom_loss : alias to custom_metric
     eval_metric : string or object, [default=None]
         To optimize your custom metric in loss.
     bagging_temperature : float, [default=None]
@@ -5173,7 +5204,7 @@ class CatBoostClassifier(CatBoost):
         Enable progress snapshotting for restoring progress after crashes or interruptions
     snapshot_file : string or os.PathLike, [default=None]
         Learn progress snapshot file path, if None will use default filename
-    snapshot_interval: int, [default=600]
+    snapshot_interval : int, [default=600]
         Interval between saving snapshots (seconds)
     fold_len_multiplier : float, [default=None]
         Fold length multiplier. Should be greater than 1
@@ -5182,7 +5213,7 @@ class CatBoostClassifier(CatBoost):
         WARNING: Currently this option affects CTR memory usage only.
     gpu_ram_part : float, [default=0.95]
         Fraction of the GPU RAM to use for training, a value from (0, 1].
-    pinned_memory_size: int [default=None]
+    pinned_memory_size : int [default=None]
         Size of additional CPU pinned memory used for GPU learning,
         usually is estimated automatically, thus usually should not be set.
     allow_writing_files : bool, [default=True]
@@ -5250,7 +5281,7 @@ class CatBoostClassifier(CatBoost):
         The parameter allows to specify the sampling scheme:
         sample weights for each object individually or for an entire group of objects together.
 
-    dev_score_calc_obj_block_size: int, [default=5000000]
+    dev_score_calc_obj_block_size : int, [default=5000000]
         CPU only. Size of block of samples in score calculation. Should be > 0
         Used only for learning speed tuning.
         Changing this parameter can affect results due to numerical accuracy differences
@@ -5637,7 +5668,7 @@ class CatBoostClassifier(CatBoost):
         snapshot_file : string or os.PathLike, [default=None]
             Learn progress snapshot file path, if None will use default filename
 
-        snapshot_interval: int, [default=600]
+        snapshot_interval : int, [default=600]
             Interval between saving snapshots (seconds)
 
         init_model : CatBoost class or string or os.PathLike, [default=None]
@@ -5659,10 +5690,12 @@ class CatBoostClassifier(CatBoost):
             Callbacks are invoked in the listed order; the callbacks after the one that returned False are skipped.
             Supported only for training on CPU.
 
-        log_cout: output stream or callback for logging (default=None)
+        log_cout : stream or callback (default=None)
+            Output stream or callback for logging
             If None is specified, sys.stdout is used
 
-        log_cerr: error stream or callback for logging (default=None)
+        log_cerr : stream or callback (default=None)
+            Error stream or callback for logging
             If None is specified, sys.stderr is used
 
         Returns
@@ -5698,10 +5731,10 @@ class CatBoostClassifier(CatBoost):
             - 'Probability' : return probability for every class.
             - 'LogProbability' : return log probability for every class.
 
-        ntree_start: int, optional (default=0)
+        ntree_start : int, optional (default=0)
             Model is applied on the interval [ntree_start, ntree_end) (zero-based indexing).
 
-        ntree_end: int, optional (default=0)
+        ntree_end : int, optional (default=0)
             Model is applied on the interval [ntree_start, ntree_end) (zero-based indexing).
             If value equals to 0 this parameter is ignored and ntree_end equal to tree_count_.
 
@@ -5750,10 +5783,10 @@ class CatBoostClassifier(CatBoost):
             If X is a simple list (not list of lists) or a one-dimensional numpy.ndarray it is interpreted
             as a list of features for a single object.
 
-        ntree_start: int, optional (default=0)
+        ntree_start : int, optional (default=0)
             Model is applied on the interval [ntree_start, ntree_end) (zero-based indexing).
 
-        ntree_end: int, optional (default=0)
+        ntree_end : int, optional (default=0)
             Model is applied on the interval [ntree_start, ntree_end) (zero-based indexing).
             If value equals to 0 this parameter is ignored and ntree_end equal to tree_count_.
 
@@ -5794,10 +5827,10 @@ class CatBoostClassifier(CatBoost):
             If data is a simple list (not list of lists) or a one-dimensional numpy.ndarray it is interpreted
             as a list of features for a single object.
 
-        ntree_start: int, optional (default=0)
+        ntree_start : int, optional (default=0)
             Model is applied on the interval [ntree_start, ntree_end) (zero-based indexing).
 
-        ntree_end: int, optional (default=0)
+        ntree_end : int, optional (default=0)
             Model is applied on the interval [ntree_start, ntree_end) (zero-based indexing).
             If value equals to 0 this parameter is ignored and ntree_end equal to tree_count_.
 
@@ -5845,14 +5878,14 @@ class CatBoostClassifier(CatBoost):
             - 'Probability' : return probability for every class.
             - 'LogProbability' : return log probability for every class.
 
-        ntree_start: int, optional (default=0)
+        ntree_start : int, optional (default=0)
             Model is applied on the interval [ntree_start, ntree_end) with the step eval_period (zero-based indexing).
 
-        ntree_end: int, optional (default=0)
+        ntree_end : int, optional (default=0)
             Model is applied on the interval [ntree_start, ntree_end) with the step eval_period (zero-based indexing).
             If value equals to 0 this parameter is ignored and ntree_end equal to tree_count_.
 
-        eval_period: int, optional (default=1)
+        eval_period : int, optional (default=1)
             Model is applied on the interval [ntree_start, ntree_end) with the step eval_period (zero-based indexing).
 
         thread_count : int (default=-1)
@@ -5894,14 +5927,14 @@ class CatBoostClassifier(CatBoost):
             If data is a simple list (not list of lists) or a one-dimensional numpy.ndarray it is interpreted
             as a list of features for a single object.
 
-        ntree_start: int, optional (default=0)
+        ntree_start : int, optional (default=0)
             Model is applied on the interval [ntree_start, ntree_end) with the step eval_period (zero-based indexing).
 
-        ntree_end: int, optional (default=0)
+        ntree_end : int, optional (default=0)
             Model is applied on the interval [ntree_start, ntree_end) with the step eval_period (zero-based indexing).
             If value equals to 0 this parameter is ignored and ntree_end equal to tree_count_.
 
-        eval_period: int, optional (default=1)
+        eval_period : int, optional (default=1)
             Model is applied on the interval [ntree_start, ntree_end) with the step eval_period (zero-based indexing).
 
         thread_count : int (default=-1)
@@ -5935,14 +5968,14 @@ class CatBoostClassifier(CatBoost):
             If data is a simple list (not list of lists) or a one-dimensional numpy.ndarray it is interpreted
             as a list of features for a single object.
 
-        ntree_start: int, optional (default=0)
+        ntree_start : int, optional (default=0)
             Model is applied on the interval [ntree_start, ntree_end) with the step eval_period (zero-based indexing).
 
-        ntree_end: int, optional (default=0)
+        ntree_end : int, optional (default=0)
             Model is applied on the interval [ntree_start, ntree_end) with the step eval_period (zero-based indexing).
             If value equals to 0 this parameter is ignored and ntree_end equal to tree_count_.
 
-        eval_period: int, optional (default=1)
+        eval_period : int, optional (default=1)
             Model is applied on the interval [ntree_start, ntree_end) with the step eval_period (zero-based indexing).
 
         thread_count : int (default=-1)
@@ -6023,7 +6056,11 @@ class CatBoostClassifier(CatBoost):
     def set_probability_threshold(self, binclass_probability_threshold=None):
         """
         Set a threshold for class separation in binary classification task for a trained model.
-        :param binclass_probability_threshold: float number in [0, 1] or None to discard it
+
+        Parameters
+        ----------
+        binclass_probability_threshold : float, optional
+            Number in [0, 1] or None to discard it
         """
         if not self.is_fitted():
             raise CatBoostError("You can't set probability threshold for not fitted model.")
@@ -6285,7 +6322,7 @@ class CatBoostRegressor(CatBoost):
         snapshot_file : string or os.PathLike, [default=None]
             Learn progress snapshot file path, if None will use default filename
 
-        snapshot_interval: int, [default=600]
+        snapshot_interval : int, [default=600]
             Interval between saving snapshots (seconds)
 
         init_model : CatBoost class or string or os.PathLike, [default=None]
@@ -6307,10 +6344,12 @@ class CatBoostRegressor(CatBoost):
             Callbacks are invoked in the listed order; the callbacks after the one that returned False are skipped.
             Supported only for training on CPU.
 
-        log_cout: output stream or callback for logging (default=None)
+        log_cout : stream or callback (default=None)
+            Output stream or callback for logging
             If None is specified, sys.stdout is used
 
-        log_cerr: error stream or callback for logging (default=None)
+        log_cerr : stream or callback (default=None)
+            Error stream or callback for logging
             If None is specified, sys.stderr is used
 
         Returns
@@ -6343,10 +6382,10 @@ class CatBoostRegressor(CatBoost):
             - 'RawFormulaVal' : return raw formula value.
             - 'Exponent' : return Exponent of raw formula value.
 
-        ntree_start: int, optional (default=0)
+        ntree_start : int, optional (default=0)
             Model is applied on the interval [ntree_start, ntree_end) (zero-based indexing).
 
-        ntree_end: int, optional (default=0)
+        ntree_end : int, optional (default=0)
             Model is applied on the interval [ntree_start, ntree_end) (zero-based indexing).
             If value equals to 0 this parameter is ignored and ntree_end equal to tree_count_.
 
@@ -6386,14 +6425,14 @@ class CatBoostRegressor(CatBoost):
             If data is a simple list (not list of lists) or a one-dimensional numpy.ndarray it is interpreted
             as a list of features for a single object.
 
-        ntree_start: int, optional (default=0)
+        ntree_start : int, optional (default=0)
             Model is applied on the interval [ntree_start, ntree_end) with the step eval_period (zero-based indexing).
 
-        ntree_end: int, optional (default=0)
+        ntree_end : int, optional (default=0)
             Model is applied on the interval [ntree_start, ntree_end) with the step eval_period (zero-based indexing).
             If value equals to 0 this parameter is ignored and ntree_end equal to tree_count_.
 
-        eval_period: int, optional (default=1)
+        eval_period : int, optional (default=1)
             Model is applied on the interval [ntree_start, ntree_end) with the step eval_period (zero-based indexing).
 
         thread_count : int (default=-1)
@@ -6709,7 +6748,7 @@ class CatBoostRanker(CatBoost):
             Enable progress snapshotting for restoring progress after crashes or interruptions
         snapshot_file : string or os.PathLike, [default=None]
             Learn progress snapshot file path, if None will use default filename
-        snapshot_interval: int, [default=600]
+        snapshot_interval : int, [default=600]
             Interval between saving snapshots (seconds)
         init_model : CatBoost class or string or os.PathLike, [default=None]
             Continue training starting from the existing model.
@@ -6729,10 +6768,12 @@ class CatBoostRanker(CatBoost):
             Callbacks are invoked in the listed order; the callbacks after the one that returned False are skipped.
             Supported only for training on CPU.
 
-        log_cout: output stream or callback for logging (default=None)
+        log_cout : stream or callback (default=None)
+            Output stream or callback for logging
             If None is specified, sys.stdout is used
 
-        log_cerr: error stream or callback for logging (default=None)
+        log_cerr : stream or callback (default=None)
+            Error stream or callback for logging
             If None is specified, sys.stderr is used
 
         Returns
@@ -6760,9 +6801,9 @@ class CatBoostRanker(CatBoost):
             Data to apply model on.
             If data is a simple list (not list of lists) or a one-dimensional numpy.ndarray it is interpreted
             as a list of features for a single object.
-        ntree_start: int, optional (default=0)
+        ntree_start : int, optional (default=0)
             Model is applied on the interval [ntree_start, ntree_end) (zero-based indexing).
-        ntree_end: int, optional (default=0)
+        ntree_end : int, optional (default=0)
             Model is applied on the interval [ntree_start, ntree_end) (zero-based indexing).
             If value equals to 0 this parameter is ignored and ntree_end equal to tree_count_.
         thread_count : int (default=-1)
@@ -6789,12 +6830,12 @@ class CatBoostRanker(CatBoost):
             Data to apply model on.
             If data is a simple list (not list of lists) or a one-dimensional numpy.ndarray it is interpreted
             as a list of features for a single object.
-        ntree_start: int, optional (default=0)
+        ntree_start : int, optional (default=0)
             Model is applied on the interval [ntree_start, ntree_end) with the step eval_period (zero-based indexing).
-        ntree_end: int, optional (default=0)
+        ntree_end : int, optional (default=0)
             Model is applied on the interval [ntree_start, ntree_end) with the step eval_period (zero-based indexing).
             If value equals to 0 this parameter is ignored and ntree_end equal to tree_count_.
-        eval_period: int, optional (default=1)
+        eval_period : int, optional (default=1)
             Model is applied on the interval [ntree_start, ntree_end) with the step eval_period (zero-based indexing).
         thread_count : int (default=-1)
             The number of threads to use when applying the model.
@@ -6834,7 +6875,7 @@ class CatBoostRanker(CatBoost):
         Returns
         -------
         NDCG@top : float
-                   higher is better
+            higher is better
         """
         def get_ndcg_metric_name(values, names):
             if np.all(np.equal(values, None)):
@@ -6942,22 +6983,24 @@ def train(pool=None, params=None, dtrain=None, logging_level=None, verbose=None,
     snapshot_file : string or os.PathLike, [default=None]
         Learn progress snapshot file path, if None will use default filename
 
-    snapshot_interval: int, [default=600]
+    snapshot_interval : int, [default=600]
         Interval between saving snapshots (seconds)
 
     init_model : CatBoost class or string or os.PathLike, [default=None]
         Continue training starting from the existing model.
         If this parameter is a string or os.PathLike, load initial model from the path specified by this string.
 
-    log_cout: output stream or callback for logging (default=None)
+    log_cout : stream or callback (default=None)
+        Output stream or callback for logging
         If None is specified, sys.stdout is used
 
-    log_cerr: error stream or callback for logging (default=None)
+    log_cerr : stream or callback (default=None)
+        Error stream or callback for logging
         If None is specified, sys.stderr is used
 
     Returns
     -------
-    model : CatBoost class
+    model : CatBoost
     """
 
     if params is None:
@@ -7089,7 +7132,8 @@ def sample_gaussian_process(X, y, eval_set=None,
 
     Returns
     -------
-    models : list of trained CatBoostRegressor models (size = samples parameter value)
+    models : list
+        list of trained CatBoostRegressor models (size = samples parameter value)
     """
     assert (sigma > 0)
     assert (samples > 0)
@@ -7286,33 +7330,37 @@ def cv(pool=None, params=None, dtrain=None, iterations=None, num_boost_round=Non
     snapshot_file : string or os.PathLike, [default=None]
         Learn progress snapshot file path, if None will use default filename
 
-    snapshot_interval: int, [default=600]
+    snapshot_interval : int, [default=600]
         Interval between saving snapshots (seconds)
 
-    metric_update_interval: float, [default=0.5]
+    metric_update_interval : float, [default=0.5]
         Interval between updating metrics (seconds)
 
-    folds: generator or iterator of (train_idx, test_idx) tuples, scikit-learn splitter object or None, optional (default=None)
+    folds : generator or iterator of (train_idx, test_idx) tuples, scikit-learn splitter object or None, optional (default=None)
         If generator or iterator, it should yield the train and test indices for each fold.
         If object, it should be one of the scikit-learn splitter classes
         (https://scikit-learn.org/stable/modules/classes.html#splitter-classes)
         and have ``split`` method.
         if folds is not None, then all of fold_count, shuffle, partition_random_seed, inverted are None
 
-    return_models: bool, optional (default=False)
+    return_models : bool, optional (default=False)
         if True, return a list of models fitted for each CV fold
 
-    log_cout: output stream or callback for logging (default=None)
+    log_cout : stream or callback (default=None)
+        Output stream or callback for logging
         If None is specified, sys.stdout is used
 
-    log_cerr: error stream or callback for logging (default=None)
+    log_cerr : stream or callback (default=None)
+        Error stream or callback for logging
         If None is specified, sys.stderr is used
 
     Returns
     -------
-    cv results : pandas.core.frame.DataFrame with cross-validation results
+    cv results : pandas.DataFrame
+        Cross-validation results
         columns are: test-error-mean  test-error-std  train-error-mean  train-error-std
-    cv models : list of trained models, if return_models=True
+    cv models : list
+        List of trained models, if return_models=True
     """
     if params is None:
         raise CatBoostError("params should be set.")
@@ -7715,7 +7763,7 @@ def _to_subclass(model, subclass):
 
     Returns
     -------
-    a converted model : `subclass` type
+    model : `subclass` type
         a model converted from the initial CatBoost `model` to a sklearn-compatible `subclass` model
     """
     if isinstance(model, subclass):
