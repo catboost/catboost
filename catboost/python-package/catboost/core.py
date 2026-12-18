@@ -330,6 +330,8 @@ class EFeaturesSelectionGrouping(Enum):
 
 def _get_features_indices(features, feature_names):
     """
+    Get indices of specified features
+
     Parameters
     ----------
     features :
@@ -357,7 +359,7 @@ def _get_features_indices(features, feature_names):
 
 
 def _check_polars_categorical_features_have_no_nulls(data, cat_features):
-    """Raise an informative error for null values in polars Categorical/Enum cat_features.
+    """Check that categorical features in polars.DataFrame represented as polars Categorical/Enum do not contain null values
 
     Null values in categorical columns are not supported. For a polars.String column
     (or for pandas) this is reported with a clear message, but for a polars.Enum or
@@ -676,6 +678,7 @@ class Pool(_PoolBase):
     ):
         """
         Pool is an internal data structure that is used by CatBoost.
+
         You can construct Pool from list, numpy.ndarray, pandas.DataFrame, pandas.Series, polars.DataFrame, scipy.sparse array or matrix or FeaturesData.
         Loading from some resource (specified by a path with an optional scheme) is also supported.
 
@@ -1763,6 +1766,8 @@ def stringify_builtin_metrics_list(metrics):
 
 def _get_loss_function_for_train(params, estimator_type, train_pool):
     """
+    Get loss function for training
+
     Parameters
     ----------
     estimator_type : {'classifier', 'regressor', 'ranker'}
@@ -3487,6 +3492,7 @@ class CatBoost(_CatBoostBase):
     def create_metric_calcer(self, metrics, ntree_start=0, ntree_end=0, eval_period=1, thread_count=-1, tmp_dir=None):
         """
         Create batch metric calcer. Could be used to aggregate metric on several pools
+
         Parameters
         ----------
             Same as in eval_metrics except data
@@ -3521,6 +3527,8 @@ class CatBoost(_CatBoostBase):
                                reference_data=None, sage_n_samples=128, sage_batch_size=512,
                                sage_detect_convergence=True, log_cout=None, log_cerr=None):
         """
+        Get features importance
+
         Parameters
         ----------
         data :
@@ -3933,6 +3941,7 @@ class CatBoost(_CatBoostBase):
     def get_all_params(self):
         """
         Get all params (specified by user and default params) that were set in training from CatBoost model.
+
         Full parameters documentation could be found here: https://catboost.ai/docs/concepts/python-reference_parameters-list.html
 
         Returns
@@ -3959,6 +3968,8 @@ class CatBoost(_CatBoostBase):
 
     def get_borders(self):
         """
+        Get quantization borders for numeric features
+
         Returns
         -------
         dict
@@ -3986,6 +3997,8 @@ class CatBoost(_CatBoostBase):
 
     def plot_predictions(self, data, features_to_change, plot=True, plot_file=None):
         """
+        Plot predictions.
+
         To use this function, you should install plotly.
 
         data : numpy.ndarray or pandas.DataFrame or polars.DataFrame or catboost.Pool
@@ -4093,6 +4106,8 @@ class CatBoost(_CatBoostBase):
 
     def plot_partial_dependence(self, data, features, plot=True, plot_file=None, thread_count=-1):
         """
+        Plot partial dependence graph.
+
         To use this function, you should install plotly.
         data : numpy.ndarray or pandas.DataFrame or polars.DataFrame or catboost.Pool
         features : int, str, list<int>, tuple<int>, list<string>, tuple<string>
@@ -4199,6 +4214,7 @@ class CatBoost(_CatBoostBase):
                                 thread_count=-1, plot_file=None):
         """
         Get statistics for the feature using the model, dataset and target.
+
         To use this function, you should install plotly.
 
         The catboost model has borders for the float features used in it. The borders divide
@@ -4559,6 +4575,7 @@ class CatBoost(_CatBoostBase):
                     log_cout=None, log_cerr=None):
         """
         Exhaustive search over specified parameter values for a model.
+
         After calling this method model is fitted and can be used, if not specified otherwise (refit=False).
 
         Parameters
@@ -4668,6 +4685,7 @@ class CatBoost(_CatBoostBase):
                           log_cout=None, log_cerr=None):
         """
         Randomized search on hyper parameters.
+
         After calling this method model is fitted and can be used, if not specified otherwise (refit=False).
 
         In contrast to grid_search, not all parameter values are tried out,
@@ -6670,6 +6688,7 @@ class CatBoostRanker(CatBoost):
             log_cout=None, log_cerr=None):
         """
         Fit the CatBoostRanker model.
+
         Parameters
         ----------
         X : catboost.Pool or list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame
@@ -6794,6 +6813,7 @@ class CatBoostRanker(CatBoost):
     def predict(self, X, ntree_start=0, ntree_end=0, thread_count=-1, verbose=None):
         """
         Predict with data.
+
         Parameters
         ----------
         X : catboost.Pool or list of features or list of lists or numpy.ndarray or pandas.DataFrame or pandas.Series
@@ -6823,6 +6843,7 @@ class CatBoostRanker(CatBoost):
     def staged_predict(self, X, ntree_start=0, ntree_end=0, eval_period=1, thread_count=-1, verbose=None):
         """
         Predict target at each stage for data.
+
         Parameters
         ----------
         X : catboost.Pool or list of features or list of lists or numpy.ndarray or pandas.DataFrame or pandas.Series
@@ -6854,6 +6875,7 @@ class CatBoostRanker(CatBoost):
     def score(self, X, y=None, group_id=None, top=None, type=None, denominator=None, group_weight=None, thread_count=-1):
         """
         Calculate NDCG@top
+
         Parameters
         ----------
         X : catboost.Pool or list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame
@@ -7066,6 +7088,7 @@ def sample_gaussian_process(X, y, eval_set=None,
                             depth=6, sigma=0.1, delta=0, random_strength=0.1, random_score_type='Gumbel', eps=1e-4, verbose=False):
     """
     Implementation of Gaussian process sampling (Kernel Gradient Boosting/Algorithm 4) from "Gradient Boosting Performs Gaussian Process Inference" https://arxiv.org/abs/2206.05608
+
     Produces samples from posterior GP with prior assumption f ~ GP(0, sigma ** 2 K + delta ** 2 I)
 
     Parameters
