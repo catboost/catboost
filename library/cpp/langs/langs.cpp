@@ -189,6 +189,9 @@ namespace {
         {LANG_CKT, SCRIPT_CYRILLIC, "Chukchi", "ckt", "ckt", nullptr},
         {LANG_KPY, SCRIPT_CYRILLIC, "Koryak", "kpy", "kpy", nullptr},
         {LANG_TKR, SCRIPT_CYRILLIC, "Tsakhur", "tkr", "tkr", nullptr},
+        {LANG_KCA, SCRIPT_CYRILLIC, "Khanty", "kca", "kca", nullptr},
+        {LANG_ESS, SCRIPT_CYRILLIC, "Central Siberian Yupik", "ess", "ess", nullptr},
+        {LANG_STY, SCRIPT_CYRILLIC, "Siberian Tatar", "sty", "sty", nullptr},
     };
 
     static_assert(static_cast<size_t>(LANG_MAX) == Y_ARRAY_SIZE(LanguageNameAndEnum), "Size doesn't match");
