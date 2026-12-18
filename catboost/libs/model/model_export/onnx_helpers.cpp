@@ -5,9 +5,6 @@
 #include <catboost/libs/helpers/exception.h>
 #include <catboost/private/libs/labels/helpers.h>
 #include <catboost/private/libs/options/enum_helpers.h>
-#include <catboost/private/libs/options/json_helper.h>
-#include <catboost/private/libs/options/loss_description.h>
-#include <catboost/private/libs/options/class_label_options.h>
 
 #include <library/cpp/svnversion/svnversion.h>
 
@@ -16,7 +13,6 @@
 
 #include <util/generic/array_ref.h>
 #include <util/generic/hash_set.h>
-#include <util/generic/mapfindptr.h>
 #include <util/generic/string.h>
 #include <util/generic/vector.h>
 #include <util/generic/utility.h>
@@ -103,24 +99,12 @@ void NCB::NOnnx::InitMetadata(
 
 
 static bool IsClassifierModel(const TFullModel& model) {
-    if (model.ModelTrees->GetDimensionsCount() > 1) { // multiclass
-        return true;
-    }
-
-    if (const auto* modelInfoParams = MapFindPtr(model.ModelInfo, "params")) {
-        NJson::TJsonValue paramsJson = ReadTJsonValue(*modelInfoParams);
-
-        if (paramsJson.Has("loss_function")) {
-            NCatboostOptions::TLossDescription modelLossDescription;
-            modelLossDescription.Load(paramsJson["loss_function"]);
-
-            if (IsClassificationObjective(modelLossDescription.LossFunction)) {
-                return true;
-            }
-        }
-    }
-
-    return false;
+    const bool hasClassLabels = !model.GetModelClassLabels().empty();
+    CB_ENSURE(
+        hasClassLabels || model.GetDimensionsCount() == 1,
+        "ONNX export does not support multi-output regression. Multi-output classifiers require class information."
+    );
+    return hasClassLabels;
 }
 
 
@@ -758,7 +742,7 @@ void NCB::NOnnx::ConvertTreeToOnnxGraph(
         InitValueInfo(
             "predictions",
             onnx::TensorProto_DataType_FLOAT,
-            /*secondDim*/ Nothing(),
+            /*secondDim*/ 1,
             onnxGraph->add_output()
         );
         treesNode->add_output("predictions");
