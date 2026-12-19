@@ -687,7 +687,7 @@ class Pool(_PoolBase):
         data : list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame or scipy.sparse array or matrix or FeaturesData or str or os.PathLike
             Data source of Pool.
             SciPy sparse arrays and matrices are supported in CSR, COO, BSR, CSC, DOK and LIL formats.
-            If list or numpy.ndarrays or pandas.DataFrame or pandas.Series or polars.DataFrame,
+            If list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame,
               giving 2 dimensional array like data.
             If FeaturesData - see FeaturesData description for details,
               'cat_features', 'text_features', 'embedding_features', 'embedding_features_data' and 'feature_names' parameters must be
@@ -697,7 +697,7 @@ class Pool(_PoolBase):
               If string starts with "libsvm://", the file contains data in the extended libsvm format.
               If no schema prefix is specified the default format is a file in a delimiter-separated values format.
 
-        label : list or numpy.ndarrays or pandas.DataFrame or pandas.Series or polars.DataFrame or polars.Series, optional (default=None)
+        label : list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame or polars.Series, optional (default=None)
             Labels data.
             If not None, can be a single- or two- dimensional array with either:
               - numerical values - for regression (including multiregression), ranking and binary classification problems
@@ -739,7 +739,7 @@ class Pool(_PoolBase):
 
         pairs : list or numpy.ndarray or pandas.DataFrame or polars.DataFrame or string or os.PathLike
             The pairs description.
-            If list or numpy.ndarrays or pandas.DataFrame or polars.DataFrame, giving 2 dimensional.
+            If list or numpy.ndarray or pandas.DataFrame or polars.DataFrame, giving 2 dimensional.
             The shape should be Nx2, where N is the pairs' count. The first element of the pair is
             the index of winner object in the training set. The second element of the pair is
             the index of loser object in the training set.
@@ -2912,14 +2912,14 @@ class CatBoost(_CatBoostBase):
 
         pairs : list or numpy.ndarray or pandas.DataFrame or polars.DataFrame
             The pairs description.
-            If list or numpy.ndarrays or pandas.DataFrame or polars.DataFrame, giving 2 dimensional.
+            If list or numpy.ndarray or pandas.DataFrame or polars.DataFrame, giving 2 dimensional.
             The shape should be Nx2, where N is the pairs' count. The first element of the pair is
             the index of the winner object in the training set. The second element of the pair is
             the index of the loser object in the training set.
 
         graph : list or numpy.ndarray or pandas.DataFrame or polars.DataFrame
             The graph edges list description.
-            If list or numpy.ndarrays or pandas.DataFrame, giving 2 dimensional.
+            If list or numpy.ndarray or pandas.DataFrame, giving 2 dimensional.
 
         sample_weight : list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.Series, optional (default=None)
             Instance weights, 1 dimensional array like.
@@ -5633,7 +5633,7 @@ class CatBoostClassifier(CatBoost):
 
         graph : list or numpy.ndarray or pandas.DataFrame or polars.DataFrame
             The graph edges list description.
-            If list or numpy.ndarrays or pandas.DataFrame, giving 2 dimensional.
+            If list or numpy.ndarray or pandas.DataFrame, giving 2 dimensional.
 
         sample_weight : list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.Series, optional (default=None)
             Instance weights, 1 dimensional array like.
@@ -6287,7 +6287,7 @@ class CatBoostRegressor(CatBoost):
 
         graph : list or numpy.ndarray or pandas.DataFrame or polars.DataFrame
             The graph edges list description.
-            If list or numpy.ndarrays or pandas.DataFrame or polars.DataFrame, giving 2 dimensional.
+            If list or numpy.ndarray or pandas.DataFrame or polars.DataFrame, giving 2 dimensional.
 
         sample_weight : list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.Series, optional (default=None)
             Instance weights, 1 dimensional array like.
@@ -6716,7 +6716,7 @@ class CatBoostRanker(CatBoost):
             The second element of the pair is the zero-based index of the loser object from the input dataset for pairwise comparison.
         graph : list or numpy.ndarray or pandas.DataFrame or polars.DataFrame
             The graph edges list description.
-            If list or numpy.ndarrays or pandas.DataFrame, giving 2 dimensional.
+            If list or numpy.ndarray or pandas.DataFrame, giving 2 dimensional.
         sample_weight : list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.Series, optional (default=None)
             Instance weights, 1 dimensional array like.
         group_weight : list or numpy.ndarray or polars.Series (default=None)
@@ -6880,7 +6880,7 @@ class CatBoostRanker(CatBoost):
         ----------
         X : catboost.Pool or list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame
             Data to apply model on.
-        y : list or numpy.ndarrays or pandas.DataFrame or pandas.Series or polars.Series
+        y : list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.Series
             True labels.
         group_id : list or numpy.ndarray or pandas.DataFrame or pandas.Series
             Ranking groups. If X is a Pool, group_id must be defined into X
