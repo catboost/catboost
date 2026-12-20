@@ -3709,14 +3709,14 @@ def _set_data_from_scipy_csr_sparse(
     cdef TVector[bool_t] is_cat_feature_mask = _get_is_feature_type_mask(py_builder_visitor.features_layout, EFeatureType_Categorical)
     cdef TConstArrayRef[bool_t] is_cat_feature_ref = <TConstArrayRef[bool_t]>is_cat_feature_mask
 
-    def cast_to_nparray(array, dtype):
+    def cast_to_ndarray(array, dtype):
         if isinstance(array, np.ndarray) and array.dtype == dtype and array.flags.c_contiguous:
             return array
         return np.ascontiguousarray(array, dtype=dtype)
 
     assert numpy_indices_dtype == np.int32_t, "Type of indices in CSR sparse arrays must be int32"
-    cdef np.ndarray[np.int32_t, ndim=1] indptr_i32 = cast_to_nparray(indptr, np.int32)
-    cdef np.ndarray[np.int32_t, ndim=1] indices_i32 = cast_to_nparray(indices, np.int32)
+    cdef np.ndarray[np.int32_t, ndim=1] indptr_i32 = cast_to_ndarray(indptr, np.int32)
+    cdef np.ndarray[np.int32_t, ndim=1] indices_i32 = cast_to_ndarray(indices, np.int32)
 
     cdef TConstArrayRef[ui32] indptr_i32_ref = TConstArrayRef[ui32](<ui32*>&indptr_i32[0], len(indptr_i32))
     cdef TConstArrayRef[ui32] indices_i32_ref = TConstArrayRef[ui32](<ui32*>&indices_i32[0], len(indices_i32))
@@ -3724,7 +3724,7 @@ def _set_data_from_scipy_csr_sparse(
     cdef np.ndarray[numpy_num_or_bool_dtype, ndim=1] data_np
 
     if numpy_num_or_bool_dtype == np.float32_t:
-        data_np = cast_to_nparray(data, np.float32)
+        data_np = cast_to_ndarray(data, np.float32)
         return SetDataFromScipyCsrSparse[np.float32_t](
             indptr_i32_ref,
             TConstArrayRef[np.float32_t](<np.float32_t*>&data_np[0], len(data_np)),
@@ -3736,7 +3736,7 @@ def _set_data_from_scipy_csr_sparse(
             <ILocalExecutor*>py_builder_visitor.local_executor.Get())
 
     elif numpy_num_or_bool_dtype == np.float64_t:
-        data_np = cast_to_nparray(data, np.float64)
+        data_np = cast_to_ndarray(data, np.float64)
         return SetDataFromScipyCsrSparse[np.float64_t](
             indptr_i32_ref,
             TConstArrayRef[np.float64_t](<np.float64_t*>&data_np[0], len(data_np)),
@@ -3748,7 +3748,7 @@ def _set_data_from_scipy_csr_sparse(
             <ILocalExecutor*>py_builder_visitor.local_executor.Get())
 
     elif numpy_num_or_bool_dtype == np.int8_t:
-        data_np = cast_to_nparray(data, np.int8)
+        data_np = cast_to_ndarray(data, np.int8)
         return SetDataFromScipyCsrSparse[np.int8_t](
             indptr_i32_ref,
             TConstArrayRef[np.int8_t](<np.int8_t*>&data_np[0], len(data_np)),
@@ -3760,7 +3760,7 @@ def _set_data_from_scipy_csr_sparse(
             <ILocalExecutor*>py_builder_visitor.local_executor.Get())
 
     elif numpy_num_or_bool_dtype == np.uint8_t:
-        data_np = cast_to_nparray(data, np.uint8)
+        data_np = cast_to_ndarray(data, np.uint8)
         return SetDataFromScipyCsrSparse[np.uint8_t](
             indptr_i32_ref,
             TConstArrayRef[np.uint8_t](<np.uint8_t*>&data_np[0], len(data_np)),
@@ -3772,7 +3772,7 @@ def _set_data_from_scipy_csr_sparse(
             <ILocalExecutor*>py_builder_visitor.local_executor.Get())
 
     elif numpy_num_or_bool_dtype == np.int16_t:
-        data_np = cast_to_nparray(data, np.int16)
+        data_np = cast_to_ndarray(data, np.int16)
         return SetDataFromScipyCsrSparse[np.int16_t](
             indptr_i32_ref,
             TConstArrayRef[np.int16_t](<np.int16_t*>&data_np[0], len(data_np)),
@@ -3784,7 +3784,7 @@ def _set_data_from_scipy_csr_sparse(
             <ILocalExecutor*>py_builder_visitor.local_executor.Get())
 
     elif numpy_num_or_bool_dtype == np.uint16_t:
-        data_np = cast_to_nparray(data, np.uint16)
+        data_np = cast_to_ndarray(data, np.uint16)
         return SetDataFromScipyCsrSparse[np.uint16_t](
             indptr_i32_ref,
             TConstArrayRef[np.uint16_t](<np.uint16_t*>&data_np[0], len(data_np)),
@@ -3796,7 +3796,7 @@ def _set_data_from_scipy_csr_sparse(
             <ILocalExecutor*>py_builder_visitor.local_executor.Get())
 
     elif numpy_num_or_bool_dtype == np.int32_t:
-        data_np = cast_to_nparray(data, np.int32)
+        data_np = cast_to_ndarray(data, np.int32)
         return SetDataFromScipyCsrSparse[np.int32_t](
             indptr_i32_ref,
             TConstArrayRef[np.int32_t](<np.int32_t*>&data_np[0], len(data_np)),
@@ -3808,7 +3808,7 @@ def _set_data_from_scipy_csr_sparse(
             <ILocalExecutor*>py_builder_visitor.local_executor.Get())
 
     elif numpy_num_or_bool_dtype == np.uint32_t:
-        data_np = cast_to_nparray(data, np.uint32)
+        data_np = cast_to_ndarray(data, np.uint32)
         return SetDataFromScipyCsrSparse[np.uint32_t](
             indptr_i32_ref,
             TConstArrayRef[np.uint32_t](<np.uint32_t*>&data_np[0], len(data_np)),
@@ -3820,7 +3820,7 @@ def _set_data_from_scipy_csr_sparse(
             <ILocalExecutor*>py_builder_visitor.local_executor.Get())
 
     elif numpy_num_or_bool_dtype == np.int64_t:
-        data_np = cast_to_nparray(data, np.int64)
+        data_np = cast_to_ndarray(data, np.int64)
         return SetDataFromScipyCsrSparse[np.int64_t](
             indptr_i32_ref,
             TConstArrayRef[np.int64_t](<np.int64_t*>&data_np[0], len(data_np)),
@@ -3832,7 +3832,7 @@ def _set_data_from_scipy_csr_sparse(
             <ILocalExecutor*>py_builder_visitor.local_executor.Get())
 
     elif numpy_num_or_bool_dtype == np.uint64_t:
-        data_np = cast_to_nparray(data, np.uint64)
+        data_np = cast_to_ndarray(data, np.uint64)
         return SetDataFromScipyCsrSparse[np.uint64_t](
             indptr_i32_ref,
             TConstArrayRef[np.uint64_t](<np.uint64_t*>&data_np[0], len(data_np)),
@@ -4314,7 +4314,7 @@ cdef _set_timestamp(timestamp, IBuilderVisitor* builder_visitor):
         builder_visitor[0].AddTimestamp(i, get_timestamp_value(timestamp[i]))
 
 
-def _set_label_from_num_nparray_objects_order(
+def _set_label_from_num_ndarray_objects_order(
     np.ndarray[numpy_num_or_bool_dtype, ndim=2] label,
     Py_ObjectsOrderBuilderVisitor py_builder_visitor
 ):
@@ -4404,7 +4404,7 @@ cdef class _PoolBase:
         raw_target_type = _py_target_type_to_raw_target_data(self.target_type)
         if raw_target_type in (ERawTargetType_Boolean, ERawTargetType_Integer, ERawTargetType_Float):
             if isinstance(label, np.ndarray) and (self.target_type in numpy_num_or_bool_dtype_list):
-                _set_label_from_num_nparray_objects_order(label, py_builder_visitor)
+                _set_label_from_num_ndarray_objects_order(label, py_builder_visitor)
             elif isinstance(label, pl.DataFrame):
                 for target_idx in xrange(target_count):
                     target_series = label.to_series(target_idx)
