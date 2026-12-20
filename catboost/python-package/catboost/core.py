@@ -1033,7 +1033,7 @@ class Pool(_PoolBase):
         Check label length and dimension.
         """
         if len(label) != samples_count:
-            raise CatBoostError("Length of label={} and length of data={} is different.".format(len(label), samples_count))
+            raise CatBoostError("Length of label={} and length of data={} are different.".format(len(label), samples_count))
 
     def _check_baseline_type(self, baseline):
         """
