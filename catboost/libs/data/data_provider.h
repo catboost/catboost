@@ -124,13 +124,15 @@ namespace NCB {
 
             ExecuteTasksInParallel(&tasks, localExecutor);
 
-
-            return MakeIntrusive<TDataProviderTemplate>(
+            auto result = MakeIntrusive<TDataProviderTemplate>(
                 TDataMetaInfo(MetaInfo), // assuming copying it is not very expensive
                 objectsDataSubset,
                 objectsDataSubset->GetObjectsGrouping(),
                 std::move(*rawTargetDataSubset)
             );
+            result->MetaInfo.ObjectCount = result->ObjectsGrouping->GetObjectCount();
+
+            return result;
         }
 
         // for Cython
