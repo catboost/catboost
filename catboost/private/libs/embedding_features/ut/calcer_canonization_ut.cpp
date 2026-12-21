@@ -42,6 +42,21 @@ Y_UNIT_TEST_SUITE(TestCalcerCanonization) {
         UNIT_ASSERT_DOUBLES_EQUAL(ratio, 0.6065, 1e-2);
     }
 
+    Y_UNIT_TEST(TestLDASingleObservedClass) {
+        TLinearDACalcer lda(3, true, 3, 2);
+        TLinearDACalcerVisitor visitor;
+        auto first = TEmbeddingsArray::CreateOwning(TVector<float>{0.8f, 0.3f, 0.1f});
+        auto probe = TEmbeddingsArray::CreateOwning(TVector<float>{0.0f, 0.2f, 0.8f});
+        TVector<float> projection(2);
+
+        for (const auto& embedding : {first, probe}) {
+            visitor.Update(2, embedding, &lda);
+            lda.Compute(probe, TOutputFloatIterator(projection.begin(), projection.size()));
+            UNIT_ASSERT_VALUES_EQUAL(projection[0], probe[1]);
+            UNIT_ASSERT_VALUES_EQUAL(projection[1], probe[2]);
+        }
+    }
+
     Y_UNIT_TEST(TestLDACanonization) {
         const ui32 numSamples = 50000;
 

@@ -176,12 +176,15 @@ namespace NCB {
         auto lda = dynamic_cast<TLinearDACalcer*>(featureCalcer);
         Y_ASSERT(lda);
         ui32 dim = lda->TotalDimension;
-        TVector<float> totalScatter(dim * dim, 0);
-        lda->TotalScatterCalculation(&totalScatter);
+        ui32 observedClasses = 0;
         if (lda->IsClassification) {
             lda->BetweenMatrix.assign(dim * dim, 0);
             for (size_t classIdx = 0; classIdx < lda->ClassesDist.size(); ++classIdx) {
                 float weight = lda->ClassesDist[classIdx].TotalSize() / lda->Size;
+                if (weight == 0) {
+                    continue;
+                }
+                ++observedClasses;
                 std::transform(lda->BetweenMatrix.begin(), lda->BetweenMatrix.end(),
                                lda->ClassesDist[classIdx].ScatterMatrix.begin(),
                                lda->BetweenMatrix.begin(), [weight](float x, float y) {
@@ -194,11 +197,23 @@ namespace NCB {
         for (ui32 idx = 0; idx < lda->BetweenMatrix.size(); idx+= dim + 1) {
             lda->BetweenMatrix[idx] += lda->RegParam;
         }
-        CalculateProjection(&lda->BetweenMatrix,
-                            &totalScatter,
-                            &lda->ProjectionMatrix,
-                            &lda->EigenValues,
-                            &lda->ProjectionCalculationCache);
+        if (lda->IsClassification && observedClasses < 2) {
+            // Between-class scatter is zero. Use the last columns of the identity
+            // instead of letting roundoff in the scatter matrix choose the basis.
+            lda->ProjectionMatrix.assign(lda->ProjectionMatrix.size(), 0.0f);
+            const ui32 firstAxis = dim - lda->ProjectionDimension;
+            for (int i = 0; i < lda->ProjectionDimension; ++i) {
+                lda->ProjectionMatrix[i * dim + firstAxis + i] = 1.0f;
+            }
+        } else {
+            TVector<float> totalScatter(dim * dim, 0);
+            lda->TotalScatterCalculation(&totalScatter);
+            CalculateProjection(&lda->BetweenMatrix,
+                                &totalScatter,
+                                &lda->ProjectionMatrix,
+                                &lda->EigenValues,
+                                &lda->ProjectionCalculationCache);
+        }
         if (lda->IsClassification && lda->ComputeProbabilities) {
             InverseMatrix(&lda->BetweenMatrix, lda->TotalDimension);
         }
