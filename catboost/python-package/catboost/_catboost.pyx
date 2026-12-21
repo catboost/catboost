@@ -4344,6 +4344,62 @@ cdef ERawTargetType _py_target_type_to_raw_target_data(py_label_type) noexcept:
     else:
         return ERawTargetType_String
 
+cdef _py_label_data_to_cpp(
+    label,
+    ERawTargetType* raw_target_type,
+    TVector[ITypedSequencePtr[np.float32_t]]* num_targets,
+    TVector[TVector[TString]]* string_targets
+):
+    """
+    returns (target_type, target_data_holders)
+    """
+
+    cdef Py_FloatSequencePtr py_num_target_data
+    cdef ITypedSequencePtr[np.float32_t] num_target_data
+    cdef np.ndarray target_array
+    cdef TVector[TString] string_target_data
+    cdef ui32 object_count = len(label)
+    cdef ui32 target_count = label.width if isinstance(label, pl.DataFrame) else len(label[0])
+    cdef ui32 target_idx
+    cdef ui32 object_idx
+    target_data_holders = []
+
+    target_type = type(label[0, 0] if isinstance(label, pl.DataFrame) else label[0][0])
+    raw_target_type[0] = _py_target_type_to_raw_target_data(target_type)
+    if raw_target_type[0] in (ERawTargetType_Boolean, ERawTargetType_Integer, ERawTargetType_Float):
+        for target_idx in xrange(target_count):
+            if isinstance(label, np.ndarray) and (target_type in numpy_num_or_bool_dtype_list):
+                target_array = np.ascontiguousarray(label[:, target_idx])
+            elif isinstance(label, pl.DataFrame):
+                if target_type in numpy_num_or_bool_dtype_list:
+                    target_array = label.to_series(target_idx).to_numpy()
+                else:
+                    target_array = np.empty(object_count, dtype=np.float32)
+                    for object_idx in xrange(object_count):
+                        target_array[object_idx] = label[object_idx, target_idx]
+            else:
+                target_array = np.empty(object_count, dtype=np.float32)
+                for object_idx in xrange(object_count):
+                    target_array[object_idx] = label[object_idx][target_idx]
+
+            target_data_holders.append(target_array)
+            py_num_target_data = make_non_owning_type_cast_array_holder(target_array)
+            py_num_target_data.get_result(&num_target_data)
+            num_targets[0].push_back(move(num_target_data))
+    else:
+        string_target_data.reserve(object_count)
+        for target_idx in xrange(target_count):
+            string_target_data.clear()
+            if isinstance(label, pl.DataFrame):
+                for object_idx in xrange(object_count):
+                    string_target_data.push_back(obj_to_arcadia_string(label[object_idx, target_idx]))
+            else:
+                for object_idx in xrange(object_count):
+                    string_target_data.push_back(obj_to_arcadia_string(label[object_idx][target_idx]))
+            string_targets[0].push_back(move(string_target_data))
+
+    return target_type, target_data_holders
+
 
 cdef class _PoolBase:
     cdef TDataProviderPtr __pool
@@ -4442,49 +4498,19 @@ cdef class _PoolBase:
                         )
 
     cdef _set_label_features_order(self, label, IRawFeaturesOrderDataVisitor* builder_visitor):
-        cdef Py_FloatSequencePtr py_num_target_data
-        cdef ITypedSequencePtr[np.float32_t] num_target_data
-        cdef np.ndarray target_array
-        cdef TVector[TString] string_target_data
-        cdef ui32 object_count = len(label)
-        cdef ui32 target_count = label.width if isinstance(label, pl.DataFrame) else len(label[0])
+        cdef ERawTargetType raw_target_type
+        cdef TVector[ITypedSequencePtr[np.float32_t]] num_targets
+        cdef TVector[TVector[TString]] string_targets
         cdef ui32 target_idx
-        cdef ui32 object_idx
 
-        self.target_type = type(label[0, 0] if isinstance(label, pl.DataFrame) else label[0][0])
-        raw_target_type = _py_target_type_to_raw_target_data(self.target_type)
+        self.target_type, self.__target_data_holders = _py_label_data_to_cpp(label, &raw_target_type, &num_targets, &string_targets)
+
         if raw_target_type in (ERawTargetType_Boolean, ERawTargetType_Integer, ERawTargetType_Float):
-            self.__target_data_holders = []
-            for target_idx in xrange(target_count):
-                if isinstance(label, np.ndarray) and (self.target_type in numpy_num_or_bool_dtype_list):
-                    target_array = np.ascontiguousarray(label[:, target_idx])
-                elif isinstance(label, pl.DataFrame):
-                    if self.target_type in numpy_num_or_bool_dtype_list:
-                        target_array = label.to_series(target_idx).to_numpy()
-                    else:
-                        target_array = np.empty(object_count, dtype=np.float32)
-                        for object_idx in xrange(object_count):
-                            target_array[object_idx] = label[object_idx, target_idx]
-                else:
-                    target_array = np.empty(object_count, dtype=np.float32)
-                    for object_idx in xrange(object_count):
-                        target_array[object_idx] = label[object_idx][target_idx]
-
-                self.__target_data_holders.append(target_array)
-                py_num_target_data = make_non_owning_type_cast_array_holder(target_array)
-                py_num_target_data.get_result(&num_target_data)
-                builder_visitor[0].AddTarget(target_idx, num_target_data)
+            for target_idx in xrange(<ui32>num_targets.size()):
+                builder_visitor[0].AddTarget(target_idx, move(num_targets[target_idx]))
         else:
-            string_target_data.reserve(object_count)
-            for target_idx in xrange(target_count):
-                string_target_data.clear()
-                if isinstance(label, pl.DataFrame):
-                    for object_idx in xrange(object_count):
-                        string_target_data.push_back(obj_to_arcadia_string(label[object_idx, target_idx]))
-                else:
-                    for object_idx in xrange(object_count):
-                        string_target_data.push_back(obj_to_arcadia_string(label[object_idx][target_idx]))
-                builder_visitor[0].AddTarget(target_idx, <TConstArrayRef[TString]>string_target_data)
+            for target_idx in xrange(<ui32>string_targets.size()):
+                builder_visitor[0].AddTarget(target_idx, <TConstArrayRef[TString]>string_targets[target_idx])
 
 
     cpdef _read_pool(self, pool_file, cd_file, pairs_file, graph_file, feature_names_file, delimiter, bool_t has_header, bool_t ignore_csv_quoting, int thread_count, dict quantization_params):
@@ -4965,6 +4991,21 @@ cdef class _PoolBase:
         self.__pool.Get()[0].SetTimestamps(
             TConstArrayRef[ui64](timestamp_vector.data(), timestamp_vector.size())
         )
+
+    cpdef _set_label(self, label):
+        cdef ERawTargetType raw_target_type
+        cdef TVector[ITypedSequencePtr[np.float32_t]] num_targets
+        cdef TVector[TVector[TString]] string_targets
+
+        target_type, target_data_holders = _py_label_data_to_cpp(label, &raw_target_type, &num_targets, &string_targets)
+
+        if raw_target_type in (ERawTargetType_Boolean, ERawTargetType_Integer, ERawTargetType_Float):
+            self.__pool.Get()[0].SetTarget(raw_target_type, <TArrayRef[ITypedSequencePtr[float]]>num_targets)
+        else:
+            self.__pool.Get()[0].SetTarget(<TArrayRef[TVector[TString]]>string_targets)
+
+        self.target_type = target_type
+        self.__target_data_holders = target_data_holders
 
     cpdef _set_feature_names(self, feature_names):
         cdef TVector[TString] feature_names_vector

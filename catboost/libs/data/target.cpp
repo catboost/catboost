@@ -10,6 +10,7 @@
 #include <util/generic/cast.h>
 #include <util/generic/hash.h>
 #include <util/generic/mapfindptr.h>
+#include <util/generic/reserve.h>
 #include <util/generic/xrange.h>
 #include <util/generic/ymath.h>
 #include <util/stream/buffer.h>
@@ -484,6 +485,46 @@ void TRawTargetDataProvider::SetBaseline(TConstArrayRef<TConstArrayRef<float>> b
 
     SetBaselineViewFromBaseline();
 }
+
+
+static ui32 GetSize(ITypedSequencePtr<float> seq) {
+    return seq->GetSize();
+}
+
+static ui32 GetSize(const TVector<TString>& seq) {
+    return SafeIntegerCast<ui32>(seq.size());
+}
+
+
+template <class T>
+static TVector<TRawTarget> GetRawTarget(ui32 objectCount, TArrayRef<T> targets) {
+    TVector<TRawTarget> result(Reserve(targets.size()));
+    for (auto i : xrange(targets.size())) {
+         CheckDataSize(
+            GetSize(targets[i]),
+            objectCount,
+            TStringBuilder() << "Target[" << i << ']'
+        );
+        result.push_back(std::move(targets[i]));
+    }
+    return result;
+}
+
+
+void TRawTargetDataProvider::SetTarget(ERawTargetType targetType, TArrayRef<ITypedSequencePtr<float>> targets) {
+    CB_ENSURE_INTERNAL(
+        (targetType != ERawTargetType::None) && (targetType != ERawTargetType::String),
+        "Unexpected targetType " << targetType << " for float data"
+    );
+    Data.Target = GetRawTarget(GetObjectCount(), targets);
+    Data.TargetType = targetType;
+}
+
+void TRawTargetDataProvider::SetTarget(TArrayRef<TVector<TString>> targets) {
+    Data.Target = GetRawTarget(GetObjectCount(), targets);
+    Data.TargetType = ERawTargetType::String;
+}
+
 
 static void GetRawTargetSubset(
     const TRawTarget& src,

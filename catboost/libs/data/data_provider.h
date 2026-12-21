@@ -13,6 +13,7 @@
 #include <library/cpp/dbg_output/dump.h>
 #include <library/cpp/threading/local_executor/local_executor.h>
 
+#include <util/generic/cast.h>
 #include <util/generic/ptr.h>
 #include <util/generic/vector.h>
 #include <util/generic/xrange.h>
@@ -202,6 +203,19 @@ namespace NCB {
         void SetTimestamps(TConstArrayRef<ui64> timestamps) { // [objectIdx]
             ObjectsData->SetTimestamps(timestamps);
             MetaInfo.HasTimestamp = true;
+        }
+
+        void SetTarget(ERawTargetType rawTargetType, TArrayRef<ITypedSequencePtr<float>> targets) { // [targetIdx][objectIdx]
+            RawTargetData.SetTarget(rawTargetType, targets);
+            MetaInfo.TargetCount = SafeIntegerCast<ui32>(targets.size());
+            MetaInfo.TargetType = rawTargetType;
+        }
+
+        // elements of 'targets' can be moved from
+        void SetTarget(TArrayRef<TVector<TString>> targets) { // [targetIdx][objectIdx]
+            RawTargetData.SetTarget(targets);
+            MetaInfo.TargetCount = SafeIntegerCast<ui32>(targets.size());
+            MetaInfo.TargetType = ERawTargetType::String;
         }
     };
 

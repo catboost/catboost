@@ -21,7 +21,7 @@ import json
 from enum import Enum
 from operator import itemgetter
 import threading
-from typing import Dict, Optional
+from typing import Dict, Optional, Union
 
 try:
     import pandas as pd
@@ -1014,26 +1014,20 @@ class Pool(_PoolBase):
             if data_shape[1] == 0:
                 raise CatBoostError("Input data must have at least one feature")
 
-    def _check_label_type(self, label):
-        """
-        Check type of label.
-        """
+    def _check_and_prepare_label(self, label, samples_count: int):
         if not isinstance(label, ARRAY_TYPES):
             raise CatBoostError("Invalid label type={}: must be array like.".format(type(label)))
-
-    def _check_label_empty(self, label):
-        """
-        Check label is not empty.
-        """
         if len(label) == 0:
-            raise CatBoostError("Labels variable is empty.")
-
-    def _check_label_shape(self, label, samples_count):
-        """
-        Check label length and dimension.
-        """
+            raise CatBoostError("label is empty")
+        if isinstance(label, pl.Series):
+            label = pl.DataFrame([label])
+        elif not isinstance(label, pl.DataFrame):
+            label = self._label_if_pandas_to_numpy(label)
+            if len(np.shape(label)) == 1:
+                label = np.expand_dims(label, 1)
         if len(label) != samples_count:
-            raise CatBoostError("Length of label={} and length of data={} are different.".format(len(label), samples_count))
+            raise CatBoostError("Length of label={} and length of features data={} are different.".format(len(label), samples_count))
+        return label
 
     def _check_baseline_type(self, baseline):
         """
@@ -1274,6 +1268,22 @@ class Pool(_PoolBase):
         self._check_timestamp_shape(timestamp, self.num_row())
         self._set_timestamp(timestamp)
         return self
+
+    def set_label(self, label: Union[list, np.ndarray, pd.DataFrame, pd.Series, pl.DataFrame, pl.Series]):
+        """
+        Set label
+
+        Parameters
+        ----------
+        label : {list, numpy.ndarray, pandas.DataFrame, pandas.Series, polars.DataFrame, polars.Series}
+            Can be a single- or two- dimensional array with either:
+              - numerical values - for regression (including multiregression), ranking and binary classification problems
+              - class labels (boolean, integer or string) - for classification (including multiclassification) problems
+            For two-dimensional list and numpy.ndarray data - the first index in object_idx, the second index is target_idx
+        """
+
+        label = self._check_and_prepare_label(label, self.num_row())
+        self._set_label(label)
 
     def save(self, fname):
         """
@@ -1520,15 +1530,7 @@ class Pool(_PoolBase):
                     )
         pairs_len = 0
         if label is not None:
-            self._check_label_type(label)
-            self._check_label_empty(label)
-            if isinstance(label, pl.Series):
-                label = pl.DataFrame([label])
-            elif not isinstance(label, pl.DataFrame):
-                label = self._label_if_pandas_to_numpy(label)
-                if len(np.shape(label)) == 1:
-                    label = np.expand_dims(label, 1)
-            self._check_label_shape(label, samples_count)
+            label = self._check_and_prepare_label(label, samples_count)
         if feature_names is not None:
             self._check_feature_names(feature_names, features_count)
         if cat_features is not None:
