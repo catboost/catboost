@@ -232,6 +232,10 @@ def compile_crate(args):
                     "--check-cfg", "cfg(docsrs, test)"]
         if args.mode == "host":
             linker = env["CARGO_TARGET_" + config["host"].upper().replace("-", "_") + "_LINKER"]
+            if config["host"] == "x86_64-unknown-linux-gnu" and args.kind in ("bin", "proc-macro"):
+                # The launcher and host_tool supply the resource's loader and library search path.
+                env["RUST_HOST_LINKER_ROOT"] = str(args.rust_root.resolve())
+                linker = str(args.source_root / "build/platform/rust/host-cc.sh")
             command += ["-C", "linker=" + linker]
             if args.kind in ("bin", "proc-macro") and target.endswith("-windows-msvc"):
                 # Build scripts and compiler plugins must not require an installed VC runtime.
@@ -317,6 +321,10 @@ def archive_build_output(output, out, instructions, links):
             info = archive.gettarinfo(str(path), "out/" + path.relative_to(out).as_posix())
             info.uid = info.gid = info.mtime = 0
             info.uname = info.gname = ""
+            if info.isdir():
+                info.mode = 0o755
+            elif info.isfile() or info.islnk():
+                info.mode = 0o755 if info.mode & 0o111 else 0o644
             if info.isfile():
                 with path.open("rb") as stream:
                     archive.addfile(info, stream)
