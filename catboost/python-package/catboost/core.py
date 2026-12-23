@@ -730,12 +730,12 @@ class Pool(_PoolBase):
                 Dict keys must be the same as specified in 'embedding_features' parameter
 
         column_description : string or os.PathLike, optional (default=None)
-            ColumnsDescription parameter.
-            There are several columns description types: Label, Categ, Num, Auxiliary, DocId, Weight, Baseline, GroupId, Timestamp.
-            All columns are Num as default, it's not necessary to specify
-            this type of columns. Default Label column index is 0 (zero).
-            If None, Label column is 0 (zero) as default, all data columns are Num as default.
-            If string or os.PathLike, giving the path to the file with ColumnsDescription in column_description format.
+            Path to the file with metadata describing dataset columns.
+            Used only when loading datasets from resources in 'dsv'-like and 'libsvm' formats.
+            See details here: https://catboost.ai/docs/en/concepts/input-data_column-descfile
+            If this file is not specified the default columns interpretation in 'dsv'-like formats is:
+                1st column: label
+                Other columns: numeric features
 
         pairs : list or numpy.ndarray or pandas.DataFrame or polars.DataFrame or string or os.PathLike
             The pairs description.
