@@ -650,10 +650,18 @@ static inline const struct addrinfo* Iterate(const struct addrinfo* addr, const 
     ythrow TSystemError(sockerr) << "can not connect to " << addr0;
 }
 
-static inline SOCKET DoConnectImpl(const struct addrinfo* res, const TInstant& deadLine) {
+static inline SOCKET DoConnectImpl(const struct addrinfo* res, const TInstant& deadLine, SOCKET interruptSocket) {
     const struct addrinfo* addr0 = res;
 
     while (res) {
+        if (interruptSocket != INVALID_SOCKET) {
+            pollfd interrupt = {interruptSocket, POLLIN, 0};
+            const ssize_t ready = PollD(&interrupt, 1, TInstant::Zero());
+            if (ready != -ETIMEDOUT) {
+                CheckConnectPoll(ready, interrupt);
+            }
+        }
+
         TSocketHolder s(socket(res->ai_family, res->ai_socktype, res->ai_protocol));
 
         if (s.Closed()) {
@@ -668,23 +676,7 @@ static inline SOCKET DoConnectImpl(const struct addrinfo* res, const TInstant& d
             int err = LastSystemError();
 
             if (err == EINPROGRESS || err == EAGAIN || err == EWOULDBLOCK) {
-                /*
-                 * must wait
-                 */
-                struct pollfd p = {
-                    (SOCKET)s,
-                    POLLOUT,
-                    0};
-
-                const ssize_t n = PollD(&p, 1, deadLine);
-
-                /*
-                 * timeout occured
-                 */
-                if (n < 0) {
-                    ythrow TSystemError(-(int)n) << "can not connect";
-                }
-
+                WaitForConnect(s, interruptSocket, deadLine);
                 CheckedGetSockOpt(s, SOL_SOCKET, SO_ERROR, err, "socket error");
 
                 if (!err) {
@@ -703,8 +695,8 @@ static inline SOCKET DoConnectImpl(const struct addrinfo* res, const TInstant& d
     ythrow yexception() << "something went wrong: nullptr at addrinfo";
 }
 
-static inline SOCKET DoConnect(const struct addrinfo* res, const TInstant& deadLine) {
-    TSocketHolder ret(DoConnectImpl(res, deadLine));
+static inline SOCKET DoConnect(const struct addrinfo* res, const TInstant& deadLine, SOCKET interruptSocket = INVALID_SOCKET) {
+    TSocketHolder ret(DoConnectImpl(res, deadLine, interruptSocket));
 
     SetNonBlock(ret, false);
 
@@ -868,6 +860,11 @@ TSocket::TSocket(const TNetworkAddress& addr, const TDuration& timeOut)
 
 TSocket::TSocket(const TNetworkAddress& addr, const TInstant& deadLine)
     : Impl_(new TImpl(DoConnect(addr.Info(), deadLine), GetCommonSockOps()))
+{
+}
+
+TSocket::TSocket(const TNetworkAddress& addr, const TInstant& deadLine, SOCKET interruptSocket)
+    : Impl_(new TImpl(DoConnect(addr.Info(), deadLine, interruptSocket), GetCommonSockOps()))
 {
 }
 
