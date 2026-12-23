@@ -8,7 +8,9 @@
 #include <util/system/spinlock.h>
 #include <util/system/yassert.h>
 
+#include <array>
 #include <atomic>
+#include <new>
 #include <type_traits>
 #include <utility>
 
@@ -49,8 +51,82 @@ namespace NThreading {
     ////////////////////////////////////////////////////////////////////////////////
     // One producer/one consumer chunked queue.
 
-    template <typename T, size_t ChunkSize = PLATFORM_PAGE_SIZE>
+    template <typename T, size_t ChunkSize = PLATFORM_PAGE_SIZE, size_t MaxSpareChunks = 0>
     class TOneOneQueue: private TNonCopyable {
+        struct TChunk;
+
+        // Reverse SPSC ring. The reader returns exhausted chunks to the writer.
+        template <size_t PoolSize>
+        class TChunkRingPool: private TNonCopyable {
+            static_assert(PoolSize > 0);
+
+            // Each position has one writer. Only the peer needs an acquire load.
+            std::atomic<ui64> Read{0};
+            std::atomic<ui64> Written{0};
+            std::array<TChunk*, PoolSize> Slots;
+
+        public:
+            ~TChunkRingPool() {
+                // Only [Read, Written) owns chunks. Other slots may be stale
+                // or uninitialized; no need to clear them on the hot path.
+                const ui64 written = Written.load(std::memory_order_relaxed);
+                for (ui64 i = Read.load(std::memory_order_relaxed); i != written; ++i) {
+                    delete Slots[i % PoolSize];
+                }
+            }
+
+            TChunk* TryAcquire() {
+                const ui64 read = Read.load(std::memory_order_relaxed);
+                if (read == Written.load(std::memory_order_acquire)) {
+                    return nullptr;
+                }
+                TChunk* chunk = Slots[read % PoolSize];
+                // Publish that the slot can be overwritten.
+                Read.store(read + 1, std::memory_order_release);
+                return chunk;
+            }
+
+            bool TryRelease(TChunk* chunk) {
+                const ui64 written = Written.load(std::memory_order_relaxed);
+                if (written - Read.load(std::memory_order_acquire) == PoolSize) {
+                    return false;
+                }
+                Slots[written % PoolSize] = chunk;
+                // Publish the slot to the queue writer.
+                Written.store(written + 1, std::memory_order_release);
+                return true;
+            }
+        };
+
+        class TSingleChunkPool: private TNonCopyable {
+            // SPSC: only the queue reader fills the slot, only the writer
+            // clears it. Each successful load stays valid until our store.
+            std::atomic<TChunk*> Slot{nullptr};
+
+        public:
+            ~TSingleChunkPool() {
+                delete Slot.load(std::memory_order_relaxed);
+            }
+
+            TChunk* TryAcquire() {
+                TChunk* chunk = Slot.load(std::memory_order_acquire);
+                if (chunk) {
+                    Slot.store(nullptr, std::memory_order_release);
+                }
+                return chunk;
+            }
+
+            bool TryRelease(TChunk* chunk) {
+                if (Slot.load(std::memory_order_acquire)) {
+                    return false;
+                }
+                Slot.store(chunk, std::memory_order_release);
+                return true;
+            }
+        };
+
+        using TChunkPool = std::conditional_t<MaxSpareChunks == 1, TSingleChunkPool, TChunkRingPool<MaxSpareChunks>>;
+
         // std::atomic_ref, or a minimal fallback for toolchains whose STL
         // lacks it (e.g. CUDA builds with old libc++)
 #if defined(__cpp_lib_atomic_ref) && __cpp_lib_atomic_ref >= 201806L
@@ -176,8 +252,6 @@ namespace NThreading {
         };
 #endif
 
-        struct TChunk;
-
         struct TChunkHeader {
             // Incremented by the producer (release) after writing an entry, read by
             // the consumer (acquire) — publishes the entry data written so far.
@@ -233,9 +307,35 @@ namespace NThreading {
             size_t Count = 0;
         };
 
-    private:
+        // Keep the shared pool off the reader's hot cache line. Instantiate
+        // it only for nonzero sizes, even with explicit queue instantiation.
+        template <class TPool>
+        struct TPooledReader: TPadded<TReaderState> {
+            TPool Pool;
+        };
+
         TPadded<TWriterState> Writer;
-        TPadded<TReaderState> Reader;
+        std::conditional_t<MaxSpareChunks == 0, TPadded<TReaderState>, TPooledReader<TChunkPool>> Reader;
+
+        TChunk* AcquireChunk() {
+            if constexpr (MaxSpareChunks > 0) {
+                if (TChunk* chunk = Reader.Pool.TryAcquire(); chunk != nullptr) {
+                    chunk->Count = 0;
+                    chunk->Next = nullptr;
+                    return chunk;
+                }
+            }
+            return new TChunk();
+        }
+
+        void ReleaseChunk(TChunk* chunk) {
+            if constexpr (MaxSpareChunks > 0) {
+                if (Reader.Pool.TryRelease(chunk)) {
+                    return;
+                }
+            }
+            delete chunk;
+        }
 
     public:
         using TItem = T;
@@ -281,7 +381,7 @@ namespace NThreading {
             // here makes clang merge load+store in CompleteWrite() into a
             // memory RMW and spills the write position to the stack).
             if (Writer.Chunk->Count == TChunk::MaxCount) [[unlikely]] {
-                TChunk* const next = new TChunk();
+                TChunk* const next = AcquireChunk();
                 // Release-publishes the new chunk to the consumer
                 TAtomicRef<TChunk*>{Writer.Chunk->Next}.store(next, std::memory_order_release);
                 Writer.Chunk = next;
@@ -312,7 +412,7 @@ namespace NThreading {
 
             if (writerCount == TChunk::MaxCount) {
                 if (TChunk* next = TAtomicRef<TChunk*>{chunk->Next}.load(std::memory_order_acquire); next) {
-                    delete chunk;
+                    ReleaseChunk(chunk);
                     Reader.Chunk = next;
                     Reader.Count = 0;
                     // The next chunk may already contain published entries. It
@@ -348,21 +448,23 @@ namespace NThreading {
     // Multiple producers/single consumer partitioned queue.
     // Provides FIFO guaranties for each producer.
 
-    template <typename T, size_t Concurrency = 4, size_t ChunkSize = PLATFORM_PAGE_SIZE>
+    template <typename T, size_t Concurrency = 4, size_t ChunkSize = PLATFORM_PAGE_SIZE, size_t MaxSpareChunksPerPartition = 0>
     class TManyOneQueue: private TNonCopyable {
         struct TEntry {
             T Value;
             ui64 Tag;
         };
 
-        struct TQueueType: public TOneOneQueue<TEntry, ChunkSize> {
+        using TPartition = TOneOneQueue<TEntry, ChunkSize, MaxSpareChunksPerPartition>;
+
+        struct TQueueType: public TPartition {
             TPadded<TSpinLock> WriteLock;
 
-            using TOneOneQueue<TEntry, ChunkSize>::PrepareWrite;
-            using TOneOneQueue<TEntry, ChunkSize>::CompleteWrite;
+            using TPartition::PrepareWrite;
+            using TPartition::CompleteWrite;
 
-            using TOneOneQueue<TEntry, ChunkSize>::PrepareRead;
-            using TOneOneQueue<TEntry, ChunkSize>::CompleteRead;
+            using TPartition::PrepareRead;
+            using TPartition::CompleteRead;
         };
 
     private:

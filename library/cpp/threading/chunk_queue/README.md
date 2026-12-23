@@ -20,14 +20,14 @@ All queues: non-copyable, non-blocking (`Dequeue` returns `false` when empty —
 
 ## Queue classes
 
-### [`TOneOneQueue<T, ChunkSize>`](queue.h) — SPSC
+### [`TOneOneQueue<T, ChunkSize, MaxSpareChunks>`](queue.h) — SPSC
 
 A strict FIFO queue for a single writer and a single reader. The fastest one. Contract:
 
 - `Enqueue` — at most one writer at a time; the writer does not have to be the same thread, but concurrent `Enqueue` calls require external synchronization;
 - `Dequeue`/`IsEmpty` — at most one reader at a time, same rules.
 
-### [`TManyOneQueue<T, Concurrency, ChunkSize>`](queue.h) — MPSC with per-producer FIFO
+### [`TManyOneQueue<T, Concurrency, ChunkSize, MaxSpareChunksPerPartition>`](queue.h) — MPSC with per-producer FIFO
 
 More expensive than `TRelaxedManyOneQueue`: every element is stamped with a global sequence tag.
 
@@ -51,8 +51,12 @@ See usage examples: [`queue_ut.cpp`](queue_ut.cpp).
 
 - `T` — the element type (stored by value);
 - `ChunkSize` — chunk size in bytes (default 4 KiB); a larger chunk means fewer allocations but more overhead for small queues;
+- `MaxSpareChunks` (`TOneOneQueue`) — maximum number of exhausted chunks kept for reuse (default 0, disabled);
+- `MaxSpareChunksPerPartition` (`TManyOneQueue`) — the same limit for each partition independently (default 0, disabled). The queue can retain up to `Concurrency * MaxSpareChunksPerPartition` spare chunks;
 - `Concurrency` — the number of internal partitions in the `TMany*`/`TRelaxed*` queues (default 4); scale it with the number of writers;
 - `TLock` (`TManyManyQueue` only) — the lock type (default `TAdaptiveLock`).
+
+Pools fill lazily. An empty pool falls back to allocation, and a full pool frees excess chunks. The pool size does not limit the queue length. For example, `TManyOneQueue<int, 8, 4096, 4>` can retain up to 32 spare chunks (about 128 KiB).
 
 ## See also
 

@@ -6,7 +6,14 @@
 #include <util/generic/string.h>
 #include <util/string/cast.h>
 
+#include <array>
+#include <memory>
+#include <thread>
+
 namespace NThreading {
+    static_assert(sizeof(TOneOneQueue<int>) == 2 * PLATFORM_CACHE_LINE);
+    static_assert(sizeof(TManyOneQueue<int, 4>) == (1 + 4 * 3) * PLATFORM_CACHE_LINE);
+
     ////////////////////////////////////////////////////////////////////////////////
 
     Y_UNIT_TEST_SUITE(TOneOneQueueTest){
@@ -85,6 +92,92 @@ Y_UNIT_TEST(ShouldKeepOverAlignedEntriesAligned) {
     UNIT_ASSERT(queue.IsEmpty());
 }
 
+Y_UNIT_TEST(ShouldDestroyQueueWithWrappedPool) {
+    struct alignas(64) TItem {
+        std::shared_ptr<int> Value;
+    };
+
+    auto value = std::make_shared<int>(42);
+    for (int consumed = 0; consumed <= 3; ++consumed) {
+        {
+            // One entry per chunk. Cycle until the next batch wraps the pool.
+            TOneOneQueue<TItem, 128, 3> queue;
+            for (int i = 0; i < 6; ++i) {
+                queue.Enqueue(TItem{value});
+                TItem item;
+                UNIT_ASSERT(queue.Dequeue(item));
+            }
+            // Leave 0..3 chunks in the pool and the rest of the batch unread.
+            for (int i = 0; i < 3; ++i) {
+                queue.Enqueue(TItem{value});
+            }
+            for (int i = 0; i < consumed; ++i) {
+                TItem item;
+                UNIT_ASSERT(queue.Dequeue(item));
+                UNIT_ASSERT_EQUAL(item.Value.get(), value.get());
+            }
+            UNIT_ASSERT_EQUAL(value.use_count(), 1 + (3 - consumed));
+        }
+        UNIT_ASSERT_EQUAL(value.use_count(), 1);
+    }
+}
+
+template <size_t PoolSize>
+void CheckSlotReuse() {
+    struct TQueue: TOneOneQueue<TOverAligned, 128, PoolSize> {
+        using TOneOneQueue<TOverAligned, 128, PoolSize>::PrepareRead;
+    } queue;
+
+    // One entry per chunk: one chunk stays in the queue, the rest fill the pool.
+    std::array<TOverAligned*, PoolSize + 1> slots{};
+    for (size_t i = 0; i < slots.size(); ++i) {
+        queue.Enqueue(TOverAligned{i});
+    }
+    for (size_t i = 0; i < 100; ++i) {
+        if (i < slots.size()) {
+            slots[i] = queue.PrepareRead();
+        } else {
+            queue.Enqueue(TOverAligned{i});
+            UNIT_ASSERT_EQUAL(queue.PrepareRead(), slots[i % slots.size()]);
+        }
+        TOverAligned item;
+        UNIT_ASSERT(queue.Dequeue(item));
+        UNIT_ASSERT_EQUAL(item.Value, i);
+    }
+    UNIT_ASSERT(queue.IsEmpty());
+}
+
+Y_UNIT_TEST(ShouldReuseSingleSlot) {
+    CheckSlotReuse<1>();
+}
+
+Y_UNIT_TEST(ShouldReuseAllSlotsOfNonPowerOfTwoPool) {
+    CheckSlotReuse<3>();
+}
+
+Y_UNIT_TEST(ShouldHandlePoolOverflowAndDestroyPendingEntries) {
+    auto value = std::make_shared<int>(42);
+    {
+        TOneOneQueue<std::shared_ptr<int>, 64, 1> queue;
+        for (int round = 0; round < 10; ++round) {
+            for (int i = 0; i < 100; ++i) {
+                queue.Enqueue(value);
+            }
+            for (int i = 0; i < 100; ++i) {
+                std::shared_ptr<int> item;
+                UNIT_ASSERT(queue.Dequeue(item));
+                UNIT_ASSERT_EQUAL(item.get(), value.get());
+            }
+            UNIT_ASSERT(queue.IsEmpty());
+            UNIT_ASSERT_EQUAL(value.use_count(), 1);
+        }
+        for (int i = 0; i < 100; ++i) {
+            queue.Enqueue(value);
+        }
+    }
+    UNIT_ASSERT_EQUAL(value.use_count(), 1);
+}
+
 Y_UNIT_TEST(ShouldDestroyNonTrivialEntriesOnDestruction) {
     // Small chunks force the queue to span several chunks, and half of the
     // entries are still alive when the queue is destroyed: ~TOneOneQueue()
@@ -137,6 +230,40 @@ Y_UNIT_TEST(ShouldReturnEntries) {
 
     UNIT_ASSERT(queue.IsEmpty());
     UNIT_ASSERT(!queue.Dequeue(result));
+}
+
+template <size_t PoolSize>
+void CheckConcurrentWriters() {
+    constexpr size_t count = 10000;
+    TManyOneQueue<size_t, 2, 64, PoolSize> queue;
+    std::array<std::jthread, 4> writers;
+    for (size_t id = 0; id < writers.size(); ++id) {
+        writers[id] = std::jthread([&, id] {
+            for (size_t i = 0; i < count; ++i) {
+                queue.Enqueue(id * count + i);
+            }
+        });
+    }
+    std::array<size_t, 4> next{};
+    for (size_t i = 0; i < writers.size() * count; ++i) {
+        size_t item;
+        while (!queue.Dequeue(item)) {
+            std::this_thread::yield();
+        }
+        const size_t id = item / count;
+        UNIT_ASSERT(id < next.size());
+        UNIT_ASSERT_EQUAL(item % count, next[id]);
+        ++next[id];
+    }
+    UNIT_ASSERT(queue.IsEmpty());
+}
+
+Y_UNIT_TEST(ShouldRecycleChunksWithConcurrentWriters) {
+    CheckConcurrentWriters<3>();
+}
+
+Y_UNIT_TEST(ShouldRecycleSingleSlotWithConcurrentWriters) {
+    CheckConcurrentWriters<1>();
 }
 
 Y_UNIT_TEST(ShouldHandleNonTrivialEntries) {

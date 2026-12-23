@@ -125,6 +125,41 @@ namespace {
 
     // ----- chunk_queue -----
 
+    template <size_t PoolSize>
+    void BM_PoolSPSC(benchmark::State& state) {
+        NThreading::TOneOneQueue<int, PLATFORM_PAGE_SIZE, PoolSize> q;
+        RunMpmc(state, q, MakeInt);
+    }
+
+    template <size_t PoolSize>
+    void BM_PoolMPSC(benchmark::State& state) {
+        NThreading::TManyOneQueue<int, 8, PLATFORM_PAGE_SIZE, PoolSize> q;
+        RunMpmc(state, q, MakeInt);
+    }
+
+    template <size_t PoolSize>
+    void BM_PoolMPSC_String(benchmark::State& state) {
+        NThreading::TManyOneQueue<TString, 8, PLATFORM_PAGE_SIZE, PoolSize> q;
+        RunMpmc(state, q, MakeString);
+    }
+
+#define REGISTER_CHUNK_POOL(N) \
+    BENCHMARK_TEMPLATE(BM_PoolSPSC, N)->Args({1, 1, 16384})->UseRealTime(); \
+    BENCHMARK_TEMPLATE(BM_PoolMPSC, N)->Args({4, 1, 16384})->Args({16, 1, 16384})->UseRealTime(); \
+    BENCHMARK_TEMPLATE(BM_PoolMPSC_String, N)->Args({16, 1, 16384})->UseRealTime()
+
+    REGISTER_CHUNK_POOL(0);
+    REGISTER_CHUNK_POOL(1);
+    REGISTER_CHUNK_POOL(2);
+    REGISTER_CHUNK_POOL(4);
+    REGISTER_CHUNK_POOL(8);
+    REGISTER_CHUNK_POOL(16);
+    REGISTER_CHUNK_POOL(32);
+    REGISTER_CHUNK_POOL(64);
+    REGISTER_CHUNK_POOL(128);
+
+#undef REGISTER_CHUNK_POOL
+
     void BM_CQ_TOneOneQueue(benchmark::State& state) {
         NThreading::TOneOneQueue<int> q;
         RunMpmc(state, q, MakeInt);
