@@ -1965,3 +1965,97 @@ def test_timestamp(data_type_spec, non_negative_only, has_nulls, offset_in_pl, m
         dataset_with_timestamp_from_pl = Pool(features_data, y)
         dataset_with_timestamp_from_pl.set_timestamp(timestamp_pl)
         assert dataset_with_timestamp_from_list == dataset_with_timestamp_from_pl
+
+
+def generate_lazy_frame_test_data():
+    n_samples = 100
+    rng = np.random.default_rng(0)
+    features_df = pl.DataFrame({
+        'num': rng.random(n_samples),
+        'cat': rng.choice(['a', 'b', 'c'], n_samples),
+        'int': rng.integers(0, 10, n_samples),
+    })
+    label_df = pl.DataFrame({'label': rng.integers(0, 2, n_samples)})
+    return features_df, label_df
+
+
+def test_lazy_frame_in_pool():
+    features_df, label_df = generate_lazy_frame_test_data()
+    n_samples = features_df.height
+    group_id = [i // 10 for i in range(n_samples)]
+    pairs_df = pl.DataFrame({'winner': [0, 11, 25], 'loser': [1, 12, 27]})
+    baseline_df = pl.DataFrame({'baseline': [0.1 * i for i in range(n_samples)]})
+
+    def get_pool(transform, **kwargs):
+        return Pool(
+            transform(features_df),
+            transform(label_df),
+            cat_features=['cat'],
+            group_id=group_id,
+            **{name: transform(data) for name, data in kwargs.items()}
+        )
+
+    for kwargs in [{}, {'pairs': pairs_df}, {'baseline': baseline_df}]:
+        pool_from_lazy = get_pool(pl.DataFrame.lazy, **kwargs)
+        assert pool_from_lazy == get_pool(lambda df: df, **kwargs)
+        assert pool_from_lazy.get_feature_names() == features_df.columns
+
+    pool = get_pool(lambda df: df)
+    pool.set_pairs(pairs_df.lazy())
+    assert pool == get_pool(lambda df: df, pairs=pairs_df)
+
+    pool = get_pool(lambda df: df)
+    pool.set_baseline(baseline_df.lazy())
+    assert pool == get_pool(lambda df: df, baseline=baseline_df)
+
+    # graph is supported only for features data in lists
+    features_data = [list(row) for row in features_df.select('num', 'int').rows()]
+    pool_from_lazy = Pool(features_data, group_id=group_id, graph=pairs_df.lazy())
+    assert pool_from_lazy == Pool(features_data, group_id=group_id, graph=pairs_df)
+
+
+def test_lazy_frame_set_label():
+    features_df, label_df = generate_lazy_frame_test_data()
+    pool = Pool(features_df, cat_features=['cat'])
+    pool.set_label(label_df.lazy())
+    assert pool == Pool(features_df, label_df, cat_features=['cat'])
+
+
+def test_lazy_frame_query_is_applied():
+    features_df, label_df = generate_lazy_frame_test_data()
+    pool = Pool(features_df.lazy().select('num', 'int').head(10), label_df.lazy().head(10))
+    assert pool == Pool(features_df.select('num', 'int').head(10), label_df.head(10))
+
+
+@pytest.mark.parametrize('model_class', [CatBoostClassifier, CatBoostRegressor])
+def test_lazy_frame_in_model_methods(model_class):
+    features_df, label_df = generate_lazy_frame_test_data()
+    features_lf, label_lf = features_df.lazy(), label_df.lazy()
+    params = {'iterations': 5, 'cat_features': ['cat'], 'thread_count': 2, 'verbose': False}
+
+    model = model_class(**params).fit(features_df, label_df, eval_set=(features_df, label_df))
+    model_from_lazy = model_class(**params).fit(features_lf, label_lf, eval_set=(features_lf, label_lf))
+
+    predictions = model.predict(features_df)
+    assert np.array_equal(predictions, model_from_lazy.predict(features_df))
+    assert np.array_equal(predictions, model.predict(features_lf))
+    assert model.get_evals_result() == model_from_lazy.get_evals_result()
+
+    if model_class is CatBoostClassifier:
+        assert model.score(features_lf, label_lf) == model.score(features_df, label_df)
+
+
+def test_lazy_frame_in_grid_search_is_collected_once():
+    features_df, label_df = generate_lazy_frame_test_data()
+    n_collected = 0
+
+    def count_collected(df):
+        nonlocal n_collected
+        n_collected += 1
+        return df
+
+    model = CatBoostClassifier(iterations=3, cat_features=['cat'], thread_count=2, verbose=False)
+    model.grid_search({'depth': [2, 3]}, features_df.lazy().map_batches(count_collected), label_df.lazy(), verbose=False)
+
+    assert model.is_fitted()
+    assert n_collected == 1

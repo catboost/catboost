@@ -43,6 +43,9 @@ except ImportError:
         class DataFrame(object):
             pass
 
+        class LazyFrame(object):
+            pass
+
         class Series(object):
             pass
     pl = polars
@@ -356,6 +359,13 @@ def _get_features_indices(features, feature_names):
                 raise CatBoostError("features parameter contains string value '{}' but feature names "
                                     "for a dataset are not specified".format(f))
     return features
+
+
+def _collect_if_lazy(data):
+    """
+    Materialize polars.LazyFrame to polars.DataFrame, return any other data as is.
+    """
+    return data.collect() if isinstance(data, pl.LazyFrame) else data
 
 
 def _check_polars_categorical_features_have_no_nulls(data, cat_features):
@@ -679,12 +689,12 @@ class Pool(_PoolBase):
         """
         Pool is an internal data structure that is used by CatBoost.
 
-        You can construct Pool from list, numpy.ndarray, pandas.DataFrame, pandas.Series, polars.DataFrame, scipy.sparse array or matrix or FeaturesData.
+        You can construct Pool from list, numpy.ndarray, pandas.DataFrame, pandas.Series, polars.DataFrame, polars.LazyFrame, scipy.sparse array or matrix or FeaturesData.
         Loading from some resource (specified by a path with an optional scheme) is also supported.
 
         Parameters
         ----------
-        data : list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame or scipy.sparse array or matrix or FeaturesData or str or os.PathLike
+        data : list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame or polars.LazyFrame or scipy.sparse array or matrix or FeaturesData or str or os.PathLike
             Data source of Pool.
             SciPy sparse arrays and matrices are supported in CSR, COO, BSR, CSC, DOK and LIL formats.
             If list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame,
@@ -697,7 +707,7 @@ class Pool(_PoolBase):
               If string starts with "libsvm://", the file contains data in the extended libsvm format.
               If no schema prefix is specified the default format is a file in a delimiter-separated values format.
 
-        label : list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame or polars.Series, optional (default=None)
+        label : list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame or polars.LazyFrame or polars.Series, optional (default=None)
             Labels data.
             If not None, can be a single- or two- dimensional array with either:
               - numerical values - for regression (including multiregression), ranking and binary classification problems
@@ -737,7 +747,7 @@ class Pool(_PoolBase):
             If None, Label column is 0 (zero) as default, all data columns are Num as default.
             If string or os.PathLike, giving the path to the file with ColumnsDescription in column_description format.
 
-        pairs : list or numpy.ndarray or pandas.DataFrame or polars.DataFrame or string or os.PathLike
+        pairs : list or numpy.ndarray or pandas.DataFrame or polars.DataFrame or polars.LazyFrame or string or os.PathLike
             The pairs description.
             If list or numpy.ndarray or pandas.DataFrame or polars.DataFrame, giving 2 dimensional.
             The shape should be Nx2, where N is the pairs' count. The first element of the pair is
@@ -745,7 +755,7 @@ class Pool(_PoolBase):
             the index of loser object in the training set.
             If string or os.PathLike, giving the path to the file with pairs description.
 
-        graph : list or numpy.ndarray or pandas.DataFrame or polars.DataFrame or string or os.PathLike
+        graph : list or numpy.ndarray or pandas.DataFrame or polars.DataFrame or polars.LazyFrame or string or os.PathLike
             The graph description.
             ...
 
@@ -779,7 +789,7 @@ class Pool(_PoolBase):
             Weight for each pair.
             If not None, giving 1 dimensional array like pairs.
 
-        baseline : list or numpy.ndarray or polars.DataFrame or polars.Series, optional (default=None)
+        baseline : list or numpy.ndarray or polars.DataFrame or polars.LazyFrame or polars.Series, optional (default=None)
             Baseline for each instance.
             If not None, giving 2 dimensional array like data.
 
@@ -828,6 +838,7 @@ class Pool(_PoolBase):
                     if data.ndim != 2:
                         raise CatBoostError("Input sparse array must be two-dimensional, got shape {}".format(data.shape))
                     data = getattr(scipy.sparse, data.format + '_matrix')(data)
+                data = _collect_if_lazy(data)
                 self._check_data_type(data)
                 self._check_data_empty(data)
                 if pairs is not None and isinstance(data, PATH_TYPES) != isinstance(pairs, PATH_TYPES):
@@ -967,7 +978,7 @@ class Pool(_PoolBase):
         Check type of pairs or graph parameter.
         """
         if not isinstance(data, (list, np.ndarray, pd.DataFrame, pl.DataFrame)):
-            raise CatBoostError(f"Invalid {data_name} type={type(data)}: must be list, numpy.ndarray, pandas.DataFrame or polars.DataFrame.")
+            raise CatBoostError(f"Invalid {data_name} type={type(data)}: must be list, numpy.ndarray, pandas.DataFrame, polars.DataFrame or polars.LazyFrame.")
 
     def _check_pairs_or_graph_value(self, data, data_name: str):
         """
@@ -986,7 +997,7 @@ class Pool(_PoolBase):
         """
         if not isinstance(data, (PATH_TYPES, ARRAY_TYPES, SPARSE_MATRIX_TYPES, FeaturesData)):
             raise CatBoostError(
-                ("Invalid data type={}: must be list, numpy.ndarray, pandas.DataFrame, pandas.Series, polars.DataFrame, catboost.FeaturesData, " +
+                ("Invalid data type={}: must be list, numpy.ndarray, pandas.DataFrame, pandas.Series, polars.DataFrame, polars.LazyFrame, catboost.FeaturesData, " +
                  "scipy.sparse array or matrix, or a path to a file (str or os.PathLike)").format(type(data))
             )
 
@@ -1015,6 +1026,7 @@ class Pool(_PoolBase):
                 raise CatBoostError("Input data must have at least one feature")
 
     def _check_and_prepare_label(self, label, samples_count: int):
+        label = _collect_if_lazy(label)
         if not isinstance(label, ARRAY_TYPES):
             raise CatBoostError("Invalid label type={}: must be array like.".format(type(label)))
         if len(label) == 0:
@@ -1196,6 +1208,7 @@ class Pool(_PoolBase):
         return train_pool, eval_pool
 
     def _check_and_prepare_pairs_or_graph(self, data, data_name: str):
+        data = _collect_if_lazy(data)
         self._check_pairs_or_graph_type(data, data_name)
         if isinstance(data, pd.DataFrame):
             data = data.values
@@ -1214,6 +1227,7 @@ class Pool(_PoolBase):
         return self
 
     def _check_and_prepare_baseline(self, baseline, samples_count: int):
+        baseline = _collect_if_lazy(baseline)
         self._check_baseline_type(baseline)
         if isinstance(baseline, pl.Series):
             baseline = pl.DataFrame([baseline])
@@ -1269,13 +1283,13 @@ class Pool(_PoolBase):
         self._set_timestamp(timestamp)
         return self
 
-    def set_label(self, label: Union[list, np.ndarray, pd.DataFrame, pd.Series, pl.DataFrame, pl.Series]):
+    def set_label(self, label: Union[list, np.ndarray, pd.DataFrame, pd.Series, pl.DataFrame, pl.LazyFrame, pl.Series]):
         """
         Set label
 
         Parameters
         ----------
-        label : {list, numpy.ndarray, pandas.DataFrame, pandas.Series, polars.DataFrame, polars.Series}
+        label : {list, numpy.ndarray, pandas.DataFrame, pandas.Series, polars.DataFrame, polars.LazyFrame, polars.Series}
             Can be a single- or two- dimensional array with either:
               - numerical values - for regression (including multiregression), ranking and binary classification problems
               - class labels (boolean, integer or string) - for classification (including multiclassification) problems
@@ -2590,11 +2604,11 @@ def _params_type_cast(params):
 
 
 def _is_data_single_object(data):
-    if isinstance(data, (Pool, FeaturesData, pd.DataFrame, SPARSE_MATRIX_TYPES, SPARSE_ARRAY_TYPES)):
+    if isinstance(data, (Pool, FeaturesData, pd.DataFrame, pl.LazyFrame, SPARSE_MATRIX_TYPES, SPARSE_ARRAY_TYPES)):
         return False
     if not isinstance(data, ARRAY_TYPES):
         raise CatBoostError(
-            "Invalid data type={} : must be list, numpy.ndarray, pandas.Series, pandas.DataFrame, polars.Series, polars.DataFrame"
+            "Invalid data type={} : must be list, numpy.ndarray, pandas.Series, pandas.DataFrame, polars.Series, polars.DataFrame, polars.LazyFrame"
             ", scipy.sparse array or matrix, catboost.FeaturesData or catboost.Pool".format(type(data))
         )
     return len(np.shape(data)) == 1
@@ -2886,14 +2900,14 @@ class CatBoost(_CatBoostBase):
 
         Parameters
         ----------
-        X : catboost.Pool or list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame
+        X : catboost.Pool or list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame or polars.LazyFrame
              or string.
             If not catboost.Pool or catboost.FeaturesData it must be 2 dimensional Feature matrix
              or string - file with dataset.
 
              Must be non-empty (contain > 0 objects)
 
-        y : list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame or polars.Series, optional (default=None)
+        y : list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame or polars.LazyFrame or polars.Series, optional (default=None)
             Labels of the training data.
             If not None, can be a single- or two- dimensional array with either:
               - numerical values - for regression (including multiregression), ranking and binary classification problems
@@ -2912,14 +2926,14 @@ class CatBoost(_CatBoostBase):
             If not None, giving the list of Embedding columns indices.
             Use only if X is not catboost.Pool and not catboost.FeaturesData
 
-        pairs : list or numpy.ndarray or pandas.DataFrame or polars.DataFrame
+        pairs : list or numpy.ndarray or pandas.DataFrame or polars.DataFrame or polars.LazyFrame
             The pairs description.
             If list or numpy.ndarray or pandas.DataFrame or polars.DataFrame, giving 2 dimensional.
             The shape should be Nx2, where N is the pairs' count. The first element of the pair is
             the index of the winner object in the training set. The second element of the pair is
             the index of the loser object in the training set.
 
-        graph : list or numpy.ndarray or pandas.DataFrame or polars.DataFrame
+        graph : list or numpy.ndarray or pandas.DataFrame or polars.DataFrame or polars.LazyFrame
             The graph edges list description.
             If list or numpy.ndarray or pandas.DataFrame, giving 2 dimensional.
 
@@ -2944,7 +2958,7 @@ class CatBoost(_CatBoostBase):
             Weight for each pair.
             If not None, giving 1 dimensional array like pairs.
 
-        baseline : list or numpy.ndarray or polars.Series or polars.DataFrame, optional (default=None)
+        baseline : list or numpy.ndarray or polars.Series or polars.DataFrame or polars.LazyFrame, optional (default=None)
             If not None, giving 2 dimensional array like data.
             Use only if X is not catboost.Pool.
 
@@ -3070,7 +3084,7 @@ class CatBoost(_CatBoostBase):
         Parameters
         ----------
         data : catboost.Pool or list of features or list of lists or numpy.ndarray or pandas.DataFrame or pandas.Series
-                or polars.DataFrame or polars.Series or catboost.FeaturesData
+                or polars.DataFrame or polars.LazyFrame or polars.Series or catboost.FeaturesData
             Data to apply model on.
             If data is a simple list (not list of lists) or a one-dimensional numpy.ndarray it is interpreted
             as a list of features for a single object.
@@ -3143,7 +3157,7 @@ class CatBoost(_CatBoostBase):
         Parameters
         ----------
         data : catboost.Pool or list of features or list of lists or numpy.ndarray or pandas.DataFrame or pandas.Series
-                 or polars.DataFrame or polars.Series or catboost.FeaturesData
+                 or polars.DataFrame or polars.LazyFrame or polars.Series or catboost.FeaturesData
             Data to apply model on.
             If data is a simple list (not list of lists) or a one-dimensional numpy.ndarray it is interpreted
             as a list of features for a single object.
@@ -3209,7 +3223,7 @@ class CatBoost(_CatBoostBase):
         Parameters
         ----------
         data : catboost.Pool or list of features or list of lists or numpy.ndarray or pandas.DataFrame or pandas.Series
-                or polars.DataFrame or polars.Series or catboost.FeaturesData
+                or polars.DataFrame or polars.LazyFrame or polars.Series or catboost.FeaturesData
             Data to apply model on.
             If data is a simple list (not list of lists) or a one-dimensional numpy.ndarray it is interpreted
             as a list of features for a single object.
@@ -3270,7 +3284,7 @@ class CatBoost(_CatBoostBase):
         Parameters
         ----------
         data : catboost.Pool or list of features or list of lists or numpy.ndarray or pandas.DataFrame or pandas.Series
-                or polars.DataFrame or polars.Series or catboost.FeaturesData
+                or polars.DataFrame or polars.LazyFrame or polars.Series or catboost.FeaturesData
             Data to apply model on.
             If data is a simple list (not list of lists) or a one-dimensional numpy.ndarray it is interpreted
             as a list of features for a single object.
@@ -3302,7 +3316,7 @@ class CatBoost(_CatBoostBase):
         Parameters
         ----------
         data : catboost.Pool or list of features or list of lists or numpy.ndarray or pandas.DataFrame or pandas.Series
-                or polars.DataFrame or polars.Series or catboost.FeaturesData
+                or polars.DataFrame or polars.LazyFrame or polars.Series or catboost.FeaturesData
             Data to apply model on.
             If data is a simple list (not list of lists) or a one-dimensional numpy.ndarray it is interpreted
             as a list of features for a single object.
@@ -3543,7 +3557,7 @@ class CatBoost(_CatBoostBase):
                 Dataset specification is needed only in case if the model does not contain leaf weight information (trained with CatBoost v < 0.9).
             If type == 'PredictionDiff' data must contain a matrix of feature values of shape (2, n_features).
                 Possible types are catboost.Pool or list of lists or numpy.ndarray or pandas.DataFrame or pandas.Series
-                or polars.DataFrame or catboost.FeaturesData or pandas.SparseDataFrame or scipy.sparse array or matrix
+                or polars.DataFrame or polars.LazyFrame or catboost.FeaturesData or pandas.SparseDataFrame or scipy.sparse array or matrix
             If type == 'FeatureImportance'
                 See 'PredictionValuesChange' for non-ranking metrics and 'LossFunctionChange' for ranking metrics.
             If type == 'Interaction'
@@ -3873,7 +3887,7 @@ class CatBoost(_CatBoostBase):
                 * pmml_copyright : string
                 * pmml_description : string
                 * pmml_model_version : string
-        pool : catboost.Pool or list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame or catboost.FeaturesData
+        pool : catboost.Pool or list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame or polars.LazyFrame or catboost.FeaturesData
             Training dataset.
             Required if the model contains categorical features and the format is 'cpp', 'python', 'json' or 'onnx'.
         """
@@ -4003,7 +4017,7 @@ class CatBoost(_CatBoostBase):
 
         To use this function, you should install plotly.
 
-        data : numpy.ndarray or pandas.DataFrame or polars.DataFrame or catboost.Pool
+        data : numpy.ndarray or pandas.DataFrame or polars.DataFrame or polars.LazyFrame or catboost.Pool
         features_to_change : list-like with int (for indices) or str (for names) elements
             Numerical features indices or names in `data` for which you want to vary prediction value.
         plot : bool
@@ -4111,7 +4125,7 @@ class CatBoost(_CatBoostBase):
         Plot partial dependence graph.
 
         To use this function, you should install plotly.
-        data : numpy.ndarray or pandas.DataFrame or polars.DataFrame or catboost.Pool
+        data : numpy.ndarray or pandas.DataFrame or polars.DataFrame or polars.LazyFrame or catboost.Pool
         features : int, str, list<int>, tuple<int>, list<string>, tuple<string>
             Float features to calculate partial dependence for. Number of features should be 1 or 2.
         plot : bool
@@ -4236,7 +4250,7 @@ class CatBoost(_CatBoostBase):
 
         Parameters
         ----------
-        data : numpy.ndarray or pandas.DataFrame or polars.DataFrame or catboost. Pool or dict {'pool_name': pool} if you want several pools
+        data : numpy.ndarray or pandas.DataFrame or polars.DataFrame or polars.LazyFrame or catboost. Pool or dict {'pool_name': pool} if you want several pools
             Data to compute statistics on
         target : numpy.ndarray or pandas.Series or polars.Series or dict {'pool_name': target} if you want several pools or None
             Target corresponding to data
@@ -4531,6 +4545,10 @@ class CatBoost(_CatBoostBase):
             if not isinstance(param_grid, (Mapping, Iterable)):
                 raise TypeError('Parameter grid is not a dict or a list ({!r})'.format(param_grid))
 
+            # X and y are used twice if refit is enabled, so collect them only once
+            X = _collect_if_lazy(X)
+            y = _collect_if_lazy(y)
+
             train_params = self._prepare_train_params(X=X, y=y)
             params = train_params["params"]
 
@@ -4588,10 +4606,10 @@ class CatBoost(_CatBoostBase):
             dictionary in the list are explored.
             This enables searching over any sequence of parameter settings.
 
-        X : numpy.ndarray or pandas.DataFrame or polars.DataFrame or catboost.Pool
+        X : numpy.ndarray or pandas.DataFrame or polars.DataFrame or polars.LazyFrame or catboost.Pool
             Data to compute statistics on
 
-        y : list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame or polars.Series, optional (default=None)
+        y : list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame or polars.LazyFrame or polars.Series, optional (default=None)
             Labels of the training data.
             If not None, can be a single- or two- dimensional array with either:
               - numerical values - for regression (including multiregression), ranking and binary classification problems
@@ -4701,10 +4719,10 @@ class CatBoost(_CatBoostBase):
             Distributions must provide a rvs method for sampling (such as those from scipy.stats.distributions).
             If a list is given, it is sampled uniformly.
 
-        X : numpy.ndarray or pandas.DataFrame or polars.DataFrame or catboost.Pool
+        X : numpy.ndarray or pandas.DataFrame or polars.DataFrame or polars.LazyFrame or catboost.Pool
             Data to compute statistics on
 
-        y : list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame or polars.Series, optional (default=None)
+        y : list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame or polars.LazyFrame or polars.Series, optional (default=None)
             Labels of the training data.
             If not None, can be a single- or two- dimensional array with either:
               - numerical values - for regression (including multiregression), ranking and binary classification problems
@@ -4806,10 +4824,10 @@ class CatBoost(_CatBoostBase):
 
         Parameters
         ----------
-        X : catboost.Pool or list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame
+        X : catboost.Pool or list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame or polars.LazyFrame
             If not catboost.Pool, 2 dimensional Feature matrix or string - file with dataset.
 
-        y : list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame or polars.Series, optional (default=None)
+        y : list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame or polars.LazyFrame or polars.Series, optional (default=None)
             Labels of the training data.
             If not None, can be a single- or two- dimensional array with either:
               - numerical values - for regression (including multiregression), ranking and binary classification problems
@@ -5611,10 +5629,10 @@ class CatBoostClassifier(CatBoost):
 
         Parameters
         ----------
-        X : catboost.Pool or list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame
+        X : catboost.Pool or list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame or polars.LazyFrame
             If not catboost.Pool, 2 dimensional Feature matrix or string - file with dataset.
 
-        y : list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame or polars.Series, optional (default=None)
+        y : list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame or polars.LazyFrame or polars.Series, optional (default=None)
             Labels of the training data.
             If not None, can be a single- or two- dimensional array with either:
               - numerical values - for binary classification problems
@@ -5633,14 +5651,14 @@ class CatBoostClassifier(CatBoost):
             If not None, giving the list of Embedding columns indices.
             Use only if X is not catboost.Pool.
 
-        graph : list or numpy.ndarray or pandas.DataFrame or polars.DataFrame
+        graph : list or numpy.ndarray or pandas.DataFrame or polars.DataFrame or polars.LazyFrame
             The graph edges list description.
             If list or numpy.ndarray or pandas.DataFrame, giving 2 dimensional.
 
         sample_weight : list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.Series, optional (default=None)
             Instance weights, 1 dimensional array like.
 
-        baseline : list or numpy.ndarray or polars.DataFrame or polars.Series, optional (default=None)
+        baseline : list or numpy.ndarray or polars.DataFrame or polars.LazyFrame or polars.Series, optional (default=None)
             If not None, giving 2 dimensional array like data.
             Use only if X is not catboost.Pool.
 
@@ -5739,7 +5757,7 @@ class CatBoostClassifier(CatBoost):
         Parameters
         ----------
         data : catboost.Pool or list of features or list of lists or numpy.ndarray or pandas.DataFrame or pandas.Series
-                or polars.DataFrame or polars.Series or catboost.FeaturesData
+                or polars.DataFrame or polars.LazyFrame or polars.Series or catboost.FeaturesData
             Data to apply model on.
             If data is a simple list (not list of lists) or a one-dimensional numpy.ndarray it is interpreted
             as a list of features for a single object.
@@ -5798,7 +5816,7 @@ class CatBoostClassifier(CatBoost):
         Parameters
         ----------
         X : catboost.Pool or list of features or list of lists or numpy.ndarray or pandas.DataFrame or pandas.Series
-                or polars.DataFrame or polars.Series or catboost.FeaturesData
+                or polars.DataFrame or polars.LazyFrame or polars.Series or catboost.FeaturesData
             Data to apply model on.
             If X is a simple list (not list of lists) or a one-dimensional numpy.ndarray it is interpreted
             as a list of features for a single object.
@@ -5842,7 +5860,7 @@ class CatBoostClassifier(CatBoost):
         Parameters
         ----------
         data : catboost.Pool or list of features or list of lists or numpy.ndarray or pandas.DataFrame or pandas.Series
-                or polars.DataFrame or polars.Series or catboost.FeaturesData
+                or polars.DataFrame or polars.LazyFrame or polars.Series or catboost.FeaturesData
             Data to apply model on.
             If data is a simple list (not list of lists) or a one-dimensional numpy.ndarray it is interpreted
             as a list of features for a single object.
@@ -5886,7 +5904,7 @@ class CatBoostClassifier(CatBoost):
         Parameters
         ----------
         data : catboost.Pool or list of features or list of lists or numpy.ndarray or pandas.DataFrame or pandas.Series
-                or polars.DataFrame or polars.Series or catboost.FeaturesData
+                or polars.DataFrame or polars.LazyFrame or polars.Series or catboost.FeaturesData
             Data to apply model on.
             If data is a simple list (not list of lists) or a one-dimensional numpy.ndarray it is interpreted
             as a list of features for a single object.
@@ -5942,7 +5960,7 @@ class CatBoostClassifier(CatBoost):
         Parameters
         ----------
         data : catboost.Pool or list of features or list of lists or numpy.ndarray or pandas.DataFrame or pandas.Series
-                or polars.DataFrame or polars.Series or catboost.FeaturesData
+                or polars.DataFrame or polars.LazyFrame or polars.Series or catboost.FeaturesData
             Data to apply model on.
             If data is a simple list (not list of lists) or a one-dimensional numpy.ndarray it is interpreted
             as a list of features for a single object.
@@ -5983,7 +6001,7 @@ class CatBoostClassifier(CatBoost):
         Parameters
         ----------
         data : catboost.Pool or list of features or list of lists or numpy.ndarray or pandas.DataFrame or pandas.Series
-                or polars.DataFrame or polars.Series or catboost.FeaturesData
+                or polars.DataFrame or polars.LazyFrame or polars.Series or catboost.FeaturesData
             Data to apply model on.
             If data is a simple list (not list of lists) or a one-dimensional numpy.ndarray it is interpreted
             as a list of features for a single object.
@@ -6023,7 +6041,7 @@ class CatBoostClassifier(CatBoost):
 
         Parameters
         ----------
-        X : catboost.Pool or list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame
+        X : catboost.Pool or list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame or polars.LazyFrame
             Data to apply model on.
         y : list or numpy.ndarray or polars.Series
             True labels.
@@ -6038,6 +6056,7 @@ class CatBoostClassifier(CatBoost):
             y = X.get_label()
             if y is None:
                 raise CatBoostError("Label in X has not been initialized.")
+        y = _collect_if_lazy(y)
         if isinstance(y, pd.DataFrame):
             if len(y.columns) != 1:
                 raise CatBoostError("y is pandas.DataFrame and has {} columns, but must have exactly one.".format(len(y.columns)))
@@ -6267,10 +6286,10 @@ class CatBoostRegressor(CatBoost):
 
         Parameters
         ----------
-        X : catboost.Pool or list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame
+        X : catboost.Pool or list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame or polars.LazyFrame
             If not catboost.Pool, 2 dimensional Feature matrix or string - file with dataset.
 
-        y : list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame or polars.Series, optional (default=None)
+        y : list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame or polars.LazyFrame or polars.Series, optional (default=None)
             Labels of the training data.
             If not None, can be a single- or two- dimensional array with numerical values.
             Use only if X is not catboost.Pool and does not point to a file.
@@ -6287,14 +6306,14 @@ class CatBoostRegressor(CatBoost):
             If not None, giving the list of Embedding columns indices.
             Use only if X is not catboost.Pool.
 
-        graph : list or numpy.ndarray or pandas.DataFrame or polars.DataFrame
+        graph : list or numpy.ndarray or pandas.DataFrame or polars.DataFrame or polars.LazyFrame
             The graph edges list description.
             If list or numpy.ndarray or pandas.DataFrame or polars.DataFrame, giving 2 dimensional.
 
         sample_weight : list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.Series, optional (default=None)
             Instance weights, 1 dimensional array like.
 
-        baseline : list or numpy.ndarray or polars.DataFrame or polars.Series, optional (default=None)
+        baseline : list or numpy.ndarray or polars.DataFrame or polars.LazyFrame or polars.Series, optional (default=None)
             If not None, giving 2 dimensional array like data.
             Use only if X is not catboost.Pool.
 
@@ -6392,7 +6411,7 @@ class CatBoostRegressor(CatBoost):
         Parameters
         ----------
         data : catboost.Pool or list of features or list of lists or numpy.ndarray or pandas.DataFrame or pandas.Series
-                or polars.DataFrame or polars.Series or catboost.FeaturesData
+                or polars.DataFrame or polars.LazyFrame or polars.Series or catboost.FeaturesData
             Data to apply model on.
             If data is a simple list (not list of lists) or a one-dimensional numpy.ndarray it is interpreted
             as a list of features for a single object.
@@ -6440,7 +6459,7 @@ class CatBoostRegressor(CatBoost):
         Parameters
         ----------
         data : catboost.Pool or list of features or list of lists or numpy.ndarray or pandas.DataFrame or pandas.Series
-                or polars.DataFrame or polars.Series or catboost.FeaturesData
+                or polars.DataFrame or polars.LazyFrame or polars.Series or catboost.FeaturesData
             Data to apply model on.
             If data is a simple list (not list of lists) or a one-dimensional numpy.ndarray it is interpreted
             as a list of features for a single object.
@@ -6477,7 +6496,7 @@ class CatBoostRegressor(CatBoost):
 
         Parameters
         ----------
-        X : catboost.Pool or list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame
+        X : catboost.Pool or list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame or polars.LazyFrame
             Data to apply model on.
         y : list or numpy.ndarray or polars.Series
             True labels.
@@ -6693,9 +6712,9 @@ class CatBoostRanker(CatBoost):
 
         Parameters
         ----------
-        X : catboost.Pool or list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame
+        X : catboost.Pool or list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame or polars.LazyFrame
             If not catboost.Pool, 2 dimensional Feature matrix or string - file with dataset.
-        y : list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame or polars.Series, optional (default=None)
+        y : list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame or polars.LazyFrame or polars.Series, optional (default=None)
             Labels of the training data.
             If not None, can be a single-dimensional array with numerical values.
             Use only if X is not catboost.Pool and does not point to a file.
@@ -6711,12 +6730,12 @@ class CatBoostRanker(CatBoost):
         embedding_features : list or numpy.ndarray, optional (default=None)
             If not None, giving the list of Embedding columns indices.
             Use only if X is not catboost.Pool.
-        pairs : list or numpy.ndarray or pandas.DataFrame or polars.DataFrame, optional (default=None)
+        pairs : list or numpy.ndarray or pandas.DataFrame or polars.DataFrame or polars.LazyFrame, optional (default=None)
             The pairs description in the form of a two-dimensional matrix of shape N by 2:
             N is the number of pairs.
             The first element of the pair is the zero-based index of the winner object from the input dataset for pairwise comparison.
             The second element of the pair is the zero-based index of the loser object from the input dataset for pairwise comparison.
-        graph : list or numpy.ndarray or pandas.DataFrame or polars.DataFrame
+        graph : list or numpy.ndarray or pandas.DataFrame or polars.DataFrame or polars.LazyFrame
             The graph edges list description.
             If list or numpy.ndarray or pandas.DataFrame, giving 2 dimensional.
         sample_weight : list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.Series, optional (default=None)
@@ -6734,7 +6753,7 @@ class CatBoostRanker(CatBoost):
             The number of given values must match the number of specified pairs.
             This information is used for calculation and optimization of Pairwise metrics .
             By default, it is set to 1 for all pairs.
-        baseline : list or numpy.ndarray or polars.DataFrame or polars.Series, optional (default=None)
+        baseline : list or numpy.ndarray or polars.DataFrame or polars.LazyFrame or polars.Series, optional (default=None)
             If not None, giving 2 dimensional array like data.
             Use only if X is not catboost.Pool.
         use_best_model : bool, optional (default=None)
@@ -6819,7 +6838,7 @@ class CatBoostRanker(CatBoost):
         Parameters
         ----------
         X : catboost.Pool or list of features or list of lists or numpy.ndarray or pandas.DataFrame or pandas.Series
-                or polars.DataFrame or polars.Series or catboost.FeaturesData
+                or polars.DataFrame or polars.LazyFrame or polars.Series or catboost.FeaturesData
             Data to apply model on.
             If data is a simple list (not list of lists) or a one-dimensional numpy.ndarray it is interpreted
             as a list of features for a single object.
@@ -6849,7 +6868,7 @@ class CatBoostRanker(CatBoost):
         Parameters
         ----------
         X : catboost.Pool or list of features or list of lists or numpy.ndarray or pandas.DataFrame or pandas.Series
-                or polars.DataFrame or polars.Series or catboost.FeaturesData
+                or polars.DataFrame or polars.LazyFrame or polars.Series or catboost.FeaturesData
             Data to apply model on.
             If data is a simple list (not list of lists) or a one-dimensional numpy.ndarray it is interpreted
             as a list of features for a single object.
@@ -6880,7 +6899,7 @@ class CatBoostRanker(CatBoost):
 
         Parameters
         ----------
-        X : catboost.Pool or list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame
+        X : catboost.Pool or list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.DataFrame or polars.LazyFrame
             Data to apply model on.
         y : list or numpy.ndarray or pandas.DataFrame or pandas.Series or polars.Series
             True labels.
