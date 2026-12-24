@@ -11,15 +11,10 @@ Command-line: `--tokenizers`
 {% include [reusage-cli__tokenizers__desc__div](../../_includes/work_src/reusage/cli__tokenizers__desc__div.md) %}
 
 ```json
-[{
-'TokenizerId1': <value>,
-'option_name_1': <value>,
-..
-'option_name_N': <value>,}]
+[{"tokenizer_id": "Space", "lowercasing": "true"}]
 ```
 
-- `TokenizerId` — The unique name of the tokenizer.
-- `option_name` — One of the [supported tokenizer options](../../references/tokenizer_options.md).
+Give each tokenizer a unique `tokenizer_id`. For optional keys and their defaults, see the [supported tokenizer options](../../references/tokenizer_options.md).
 
 {% note info %}
 
@@ -32,14 +27,13 @@ This parameter works with `dictionaries` and `feature_calcers` parameters.
 {% cut "Usage example" %}
 
 ```python
-tokenizers = [{
-	'tokenizerId': 'Space',
-	'delimiter': ' ',
-	'separator_type': 'ByDelimiter',
-},{
-	'tokenizerId': 'Sense',
-	'separator_type': 'BySense',
-}]
+from catboost import CatBoostClassifier
+
+tokenizers = [
+    {'tokenizer_id': 'Space', 'lowercasing': 'true'},
+    {'tokenizer_id': 'Sense', 'separator_type': 'BySense'},
+]
+model = CatBoostClassifier(tokenizers=tokenizers, feature_calcers=['BoW'])
 ```
 
 {% endcut %}
