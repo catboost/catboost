@@ -1044,43 +1044,27 @@ static std::type_info *get_type_info_entry(_Unwind_Context *context,
 
 /**
  * Checks the type signature found in a handler against the type of the thrown
- * object.  If ex is 0 then it is assumed to be a foreign exception and only
- * matches cleanups.
+ * object.  A foreign exception has no C++ exception header and can only
+ * match a catch-all handler.
  */
 static bool check_type_signature(__cxa_exception *ex,
                                  const std::type_info *type,
                                  void *&adjustedPtr)
 {
-	void *exception_ptr = static_cast<void*>(ex+1);
-	const std::type_info *ex_type = ex ? ex->exceptionType : 0;
+	if (!ex) { return type == nullptr; }
 
-	bool is_ptr = ex ? ex_type->__is_pointer_p() : false;
-	if (is_ptr)
+	void *exception_ptr = static_cast<void*>(ex + 1);
+	const std::type_info *ex_type = ex->exceptionType;
+	if (ex_type->__is_pointer_p())
 	{
 		exception_ptr = *static_cast<void**>(exception_ptr);
 	}
-	// Always match a catchall, even with a foreign exception
-	//
-	// Note: A 0 here is a catchall, not a cleanup, so we return true to
-	// indicate that we found a catch.
-	if (0 == type)
-	{
-		if (ex)
-		{
-			adjustedPtr = exception_ptr;
-		}
-		return true;
-	}
-
-	if (0 == ex) { return false; }
-
-	// If the types are the same, no casting is needed.
-	if (*type == *ex_type)
+	// Catch-all and exact matches need no pointer adjustment.
+	if (!type || *type == *ex_type)
 	{
 		adjustedPtr = exception_ptr;
 		return true;
 	}
-
 
 	if (type->__do_catch(ex_type, &exception_ptr, 1))
 	{
@@ -1237,9 +1221,10 @@ BEGIN_PERSONALITY_FUNCTION(__gxx_personality_v0)
 	// No LSDA implies no landing pads - try the next frame
 	if (0 == lsda_addr) { return continueUnwinding(exceptionObject, context); }
 
-	// These two variables define how the exception will be handled.
 	dwarf_eh_action action = {0};
 	unsigned long selector = 0;
+	// Foreign exceptions have no __cxa_exception in which to store adjustedPtr.
+	void *adjustedPtr = nullptr;
 	
 	// During the search phase, we do a complete lookup.  If we return
 	// _URC_HANDLER_FOUND, then the phase 2 unwind will call this function with
@@ -1271,7 +1256,7 @@ BEGIN_PERSONALITY_FUNCTION(__gxx_personality_v0)
 		}
 
 		handler_type found_handler = check_action_record(context, &lsda,
-				action.action_record, realEx, &selector, ex->adjustedPtr);
+				action.action_record, realEx, &selector, adjustedPtr);
 		// If there's no action record, we've only found a cleanup, so keep
 		// searching for something real
 		if (found_handler == handler_catch)
@@ -1283,7 +1268,7 @@ BEGIN_PERSONALITY_FUNCTION(__gxx_personality_v0)
 				saveLandingPad(context, exceptionObject, ex, selector, action.landing_pad);
 				ex->languageSpecificData = reinterpret_cast<const char*>(lsda_addr);
 				ex->actionRecord = reinterpret_cast<const char*>(action.action_record);
-				// ex->adjustedPtr is set when finding the action record.
+				ex->adjustedPtr = adjustedPtr;
 			}
 			return _URC_HANDLER_FOUND;
 		}
@@ -1302,7 +1287,7 @@ BEGIN_PERSONALITY_FUNCTION(__gxx_personality_v0)
 		dwarf_eh_find_callsite(context, &lsda, &action);
 		if (0 == action.landing_pad) { return continueUnwinding(exceptionObject, context); }
 		handler_type found_handler = check_action_record(context, &lsda,
-				action.action_record, realEx, &selector, ex->adjustedPtr);
+				action.action_record, realEx, &selector, adjustedPtr);
 		// Ignore handlers this time.
 		if (found_handler != handler_cleanup) { return continueUnwinding(exceptionObject, context); }
 		pushCleanupException(exceptionObject, ex);
@@ -1312,7 +1297,7 @@ BEGIN_PERSONALITY_FUNCTION(__gxx_personality_v0)
 		struct dwarf_eh_lsda lsda = parse_lsda(context, lsda_addr);
 		dwarf_eh_find_callsite(context, &lsda, &action);
 		check_action_record(context, &lsda, action.action_record, realEx,
-				&selector, ex->adjustedPtr);
+				&selector, adjustedPtr);
 	}
 	else if (ex->catchTemp == 0)
 	{
