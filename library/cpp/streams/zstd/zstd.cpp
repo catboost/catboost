@@ -132,21 +132,20 @@ public:
         ::ZSTD_outBuffer zOut{buffer, size, 0};
         ::ZSTD_inBuffer zIn{Buffer_.Data(), Buffer_.Size(), Offset_};
 
-        size_t returnCode = 0;
         while (zOut.pos != zOut.size) {
             if (zIn.pos == zIn.size) {
                 zIn.size = Slave_->Read(Buffer_.Data(), Buffer_.Capacity());
                 Buffer_.Resize(zIn.size);
                 zIn.pos = Offset_ = 0;
                 if (0 == zIn.size) {
-                    // end of stream, need to check that there is no uncompleted blocks
-                    Y_ENSURE(0 == returnCode, "Incomplete block");
+                    Y_ENSURE(AtFrameBoundary_, "Incomplete block");
                     break;
                 }
             }
-            returnCode = ::ZSTD_decompressStream(ZCtx_.Get(), &zOut, &zIn);
+            const size_t returnCode = ::ZSTD_decompressStream(ZCtx_.Get(), &zOut, &zIn);
             CheckError("decompress", returnCode);
-            if (0 == returnCode) {
+            AtFrameBoundary_ = (returnCode == 0);
+            if (AtFrameBoundary_) {
                 // The frame is over, prepare to (maybe) start a new frame
                 ZSTD_initDStream(ZCtx_.Get());
             }
@@ -160,6 +159,7 @@ private:
     THolder<::ZSTD_DStream, DestroyZDStream> ZCtx_;
     TBuffer Buffer_;
     size_t  Offset_;
+    bool AtFrameBoundary_ = true;
 };
 
 TZstdDecompress::TZstdDecompress(IInputStream* slave, size_t bufferSize)
