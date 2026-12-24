@@ -125,7 +125,9 @@ TVector<TVector<double>> GetFeatureImportances(
     EExplainableModelOutput modelOutputType = EExplainableModelOutput::Raw,
     size_t sageNSamples = 128,
     size_t sageBatchSize = 512,
-    bool sageDetectConvergence = true
+    bool sageDetectConvergence = true,
+    int ntreeStart = 0, // used only for ShapValues, trees in [ntreeStart, ntreeEnd) are used
+    int ntreeEnd = 0 // 0 means all trees up to the end of the model
 );
 
 TVector<TVector<TVector<double>>> GetFeatureImportancesMulti(
@@ -137,7 +139,9 @@ TVector<TVector<TVector<double>>> GetFeatureImportancesMulti(
     EPreCalcShapValues mode,
     int logPeriod = 0,
     ECalcTypeShapValues calcType = ECalcTypeShapValues::Regular,
-    EExplainableModelOutput modelOutputType = EExplainableModelOutput::Raw
+    EExplainableModelOutput modelOutputType = EExplainableModelOutput::Raw,
+    int ntreeStart = 0, // trees in [ntreeStart, ntreeEnd) are used
+    int ntreeEnd = 0 // 0 means all trees up to the end of the model
 );
 
 TVector<TVector<TVector<TVector<double>>>> CalcShapFeatureInteractionMulti(
@@ -148,7 +152,9 @@ TVector<TVector<TVector<TVector<double>>>> CalcShapFeatureInteractionMulti(
     int threadCount,
     EPreCalcShapValues mode,
     int logPeriod = 0,
-    ECalcTypeShapValues calcType = ECalcTypeShapValues::Regular
+    ECalcTypeShapValues calcType = ECalcTypeShapValues::Regular,
+    int ntreeStart = 0, // trees in [ntreeStart, ntreeEnd) are used
+    int ntreeEnd = 0 // 0 means all trees up to the end of the model
 );
 
 /*
