@@ -10,6 +10,28 @@
 using namespace NJson;
 
 Y_UNIT_TEST_SUITE(TJsonValueTest) {
+    Y_UNIT_TEST(VisitExactTypeAndBorrowContainers) {
+        struct TVisitor {
+            EJsonValueType operator()(TJsonValue::TUndefined) const { return JSON_UNDEFINED; }
+            EJsonValueType operator()(std::nullptr_t) const { return JSON_NULL; }
+            EJsonValueType operator()(bool) const { return JSON_BOOLEAN; }
+            EJsonValueType operator()(long long) const { return JSON_INTEGER; }
+            EJsonValueType operator()(unsigned long long) const { return JSON_UINTEGER; }
+            EJsonValueType operator()(double) const { return JSON_DOUBLE; }
+            EJsonValueType operator()(const TString&) const { return JSON_STRING; }
+            EJsonValueType operator()(const TJsonValue::TMapType&) const { return JSON_MAP; }
+            EJsonValueType operator()(const TJsonValue::TArray&) const { return JSON_ARRAY; }
+        };
+        const TJsonValue values[] = {TJsonValue(), JSON_NULL, true, 1LL, 1ULL, 1.0, "str", JSON_MAP, JSON_ARRAY};
+        for (const auto& value : values) {
+            UNIT_ASSERT_VALUES_EQUAL(value.Visit(TVisitor{}), value.GetType());
+        }
+        const auto address = [](const auto& v) -> const void* { return &v; };
+        UNIT_ASSERT_EQUAL(values[6].Visit(address), &values[6].GetString());
+        UNIT_ASSERT_EQUAL(values[7].Visit(address), &values[7].GetMap());
+        UNIT_ASSERT_EQUAL(values[8].Visit(address), &values[8].GetArray());
+    }
+
     Y_UNIT_TEST(DoubleIntegerBoundaries) {
         const double min = static_cast<double>(std::numeric_limits<long long>::min());
         const double max = static_cast<double>(std::numeric_limits<long long>::max());
