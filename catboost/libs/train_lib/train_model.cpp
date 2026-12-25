@@ -427,6 +427,10 @@ static void Train(
             break;
         }
 
+        if (!customCallbacks->BeforeIteration(ctx->LearnProgress->MetricsAndTimeHistory)) {
+            break;
+        }
+
         profile.StartNextIteration();
 
         if (timer.Passed() > ctx->OutputOptions.GetSnapshotSaveInterval()) {
@@ -764,8 +768,14 @@ static void SaveModel(
 TCustomCallbacks::TCustomCallbacks(TMaybe<TCustomCallbackDescriptor> callbackDescriptor)
         : CallbackDescriptor(std::move(callbackDescriptor)) {
 }
+bool TCustomCallbacks::BeforeIteration(const TMetricsAndTimeLeftHistory &history) {
+    if (!CallbackDescriptor.Empty() && CallbackDescriptor->BeforeIterationFunc) {
+        return CallbackDescriptor->BeforeIterationFunc(history, CallbackDescriptor->CustomData);
+    }
+    return true;
+}
 bool TCustomCallbacks::AfterIteration(const TMetricsAndTimeLeftHistory &history) {
-    if (!CallbackDescriptor.Empty()) {
+    if (!CallbackDescriptor.Empty() && CallbackDescriptor->AfterIterationFunc) {
         return CallbackDescriptor->AfterIterationFunc(history, CallbackDescriptor->CustomData);
     }
     return true;
