@@ -532,6 +532,132 @@ Y_UNIT_TEST_SUITE(TLastGetoptTests) {
         UNIT_ASSERT(!d);
     }
 
+    Y_UNIT_TEST(TestDefaultValueWithSharedTarget) {
+        // A default value of an absent option must not overwrite the value stored by a present one.
+        for (bool overwrite : {false, true}) {
+            TString policy;
+            TOptsNoDefault opts;
+            opts.AddLongOption("overwrite").NoArgument().StoreValue(&policy, "overwrite");
+            opts.AddLongOption("on-exists").StoreResult(&policy).DefaultValue("fail");
+
+            TVector<const char*> argv = {"cmd"};
+            if (overwrite) {
+                argv.push_back("--overwrite");
+            }
+            TOptsParseResultTestWrapper r(&opts, argv);
+            UNIT_ASSERT_VALUES_EQUAL(policy, overwrite ? "overwrite" : "fail");
+        }
+        {
+            bool flag = false;
+            TOptsNoDefault opts;
+            opts.AddLongOption("first").NoArgument().SetFlag(&flag);
+            opts.AddLongOption("second").NoArgument().SetFlag(&flag);
+            TOptsParseResultTestWrapper r(&opts, {"cmd", "--first"});
+            UNIT_ASSERT(flag);
+        }
+    }
+
+    Y_UNIT_TEST(TestDefaultValuesAreHandledFirst) {
+        TVector<TString> events;
+        TOptsNoDefault opts;
+        opts.AddLongOption("first").Handler1T<TString>([&](const TString& value) {
+            events.push_back("first=" + value);
+        });
+        opts.AddLongOption("second").DefaultValue("default").Handler1T<TString>([&](const TString& value) {
+            events.push_back("second=" + value);
+        });
+        opts.AddLongOption("third").DefaultValue("default").Handler1T<TString>([&](const TString& value) {
+            events.push_back("third=" + value);
+        });
+
+        TOptsParseResultTestWrapper r(&opts, {"cmd", "--first", "1", "--third", "3"});
+
+        // The default value of an absent option goes first, and a present option is handled exactly once.
+        UNIT_ASSERT_VALUES_EQUAL(events, (TVector<TString>{"second=default", "first=1", "third=3"}));
+
+        UNIT_ASSERT(r.Has("first"));
+        UNIT_ASSERT(!r.Has("second"));
+        UNIT_ASSERT(r.Has("second", /* includeDefault = */ true));
+        UNIT_ASSERT_VALUES_EQUAL(r.Get("second"), "default");
+        UNIT_ASSERT_VALUES_EQUAL(r.Get("third"), "3");
+    }
+
+    Y_UNIT_TEST(TestDefaultValueIsNotAppendedForPresentOption) {
+        TVector<int> ints;
+        TOptsNoDefault opts;
+        opts.AddLongOption("int").AppendTo(&ints).DefaultValue("42");
+        {
+            TOptsParseResultTestWrapper r(&opts, {"cmd", "--int", "1", "--int", "2"});
+            UNIT_ASSERT_VALUES_EQUAL(ints, (TVector<int>{1, 2}));
+        }
+        ints.clear();
+        {
+            TOptsParseResultTestWrapper r(&opts, {"cmd"});
+            UNIT_ASSERT_VALUES_EQUAL(ints, (TVector<int>{42}));
+        }
+    }
+
+    Y_UNIT_TEST(TestDefaultValuesDoNotHideErrors) {
+        int value = 0;
+        TOptsNoDefault opts;
+        opts.AddLongOption("value").StoreResult(&value).DefaultValue("42");
+        opts.AddLongOption("required").Required();
+
+        UNIT_ASSERT_EXCEPTION_CONTAINS(
+            TOptsParseResultTestWrapper(&opts, {"cmd", "--value", "1"}),
+            TUsageException, "required");
+        UNIT_ASSERT_EXCEPTION(
+            TOptsParseResultTestWrapper(&opts, {"cmd", "--required", "x", "--unknown"}),
+            TUsageException);
+
+        TOptsParseResultTestWrapper r(&opts, {"cmd", "--required", "x"});
+        UNIT_ASSERT_VALUES_EQUAL(value, 42);
+    }
+
+    Y_UNIT_TEST(TestDefaultValuesWithParser) {
+        // TOptsParser reports the defaults first as well, and marks them as non-explicit.
+        TOptsNoDefault opts;
+        opts.AddLongOption("first");
+        opts.AddLongOption("second").DefaultValue("default");
+        const char* argv[] = {"cmd", "--first", "1"};
+        TOptsParser parser(&opts, Y_ARRAY_SIZE(argv), argv);
+
+        UNIT_ASSERT(parser.Next());
+        UNIT_ASSERT(parser.CurrentIs("second"));
+        UNIT_ASSERT(!parser.IsExplicit());
+        UNIT_ASSERT_VALUES_EQUAL(parser.CurValStr(), "default");
+
+        UNIT_ASSERT(parser.Next());
+        UNIT_ASSERT(parser.CurrentIs("first"));
+        UNIT_ASSERT(parser.IsExplicit());
+        UNIT_ASSERT_VALUES_EQUAL(parser.CurValStr(), "1");
+
+        UNIT_ASSERT(!parser.Next());
+    }
+
+    Y_UNIT_TEST(TestDefaultValuesDoNotPermuteArguments) {
+        // Looking for the absent options must not reorder argv ahead of the actual parsing.
+        TOptsNoDefault opts;
+        opts.AddLongOption("first");
+        opts.AddLongOption("second").DefaultValue("default");
+        const char* argv[] = {"cmd", "file1", "--first", "1", "file2"};
+        TOptsParser parser(&opts, Y_ARRAY_SIZE(argv), argv);
+
+        UNIT_ASSERT(parser.Next());
+        UNIT_ASSERT(parser.CurrentIs("second"));
+        UNIT_ASSERT_VALUES_EQUAL(TStringBuf(argv[1]), "file1");
+        UNIT_ASSERT_VALUES_EQUAL(TStringBuf(argv[2]), "--first");
+
+        UNIT_ASSERT(parser.Next());
+        UNIT_ASSERT(parser.CurrentIs("first"));
+        UNIT_ASSERT_VALUES_EQUAL(parser.CurValStr(), "1");
+        UNIT_ASSERT(!parser.Next());
+
+        TOptsParseResultTestWrapper r(&opts, {"cmd", "file1", "--first", "1", "file2"});
+        UNIT_ASSERT_VALUES_EQUAL(r.GetFreeArgs(), (TVector<TString>{"file1", "file2"}));
+        UNIT_ASSERT_VALUES_EQUAL(r.Get("second"), "default");
+    }
+
     Y_UNIT_TEST(TestDefaultValue) {
         TOptsNoDefault opts;
         opts.AddLongOption("path").DefaultValue("/etc");
