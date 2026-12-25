@@ -45,6 +45,15 @@ TCompressionCodecFactory::TCompressionCodecFactory() {
             continue;
         }
 
+        if (codecName.StartsWith("zstd_ctx_")) {
+            continue;
+        }
+
+        // lz4-hc<level>-safe
+        if (codecName.StartsWith("lz4-hc") && !codecName.StartsWith("lz4-hc-")) {
+            continue;
+        }
+
         auto codec = NBlockCodecs::Codec(codecName);
 
         auto enc = [codec](auto s) {
