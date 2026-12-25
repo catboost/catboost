@@ -658,6 +658,62 @@ Y_UNIT_TEST_SUITE(TLastGetoptTests) {
         UNIT_ASSERT_VALUES_EQUAL(r.Get("second"), "default");
     }
 
+    Y_UNIT_TEST(TestStoreFalse) {
+        bool a = false, b = false;
+
+        TOptsNoDefault opts;
+        opts.AddCharOption('a').StoreFalse(&a);
+        opts.AddCharOption('b').StoreFalse(&b);
+
+        TOptsParseResultTestWrapper r(&opts, {"cmd", "-a"});
+
+        UNIT_ASSERT(!a);
+        UNIT_ASSERT(b);
+    }
+
+    Y_UNIT_TEST(TestSetFlagHasNoDefaultValue) {
+        bool flag = true;
+
+        TOptsNoDefault opts;
+        opts.AddLongOption("flag").NoArgument().SetFlag(&flag);
+        // The target is reset when the option is registered, not when the arguments are parsed.
+        UNIT_ASSERT(!flag);
+        UNIT_ASSERT(!opts.FindLongOption("flag")->HasDefaultValue());
+
+        TOptsParseResultTestWrapper r(&opts, {"cmd"});
+        UNIT_ASSERT(!flag);
+        UNIT_ASSERT(!r.Has("flag"));
+    }
+
+    Y_UNIT_TEST(TestFlagsWithSharedTarget) {
+        {
+            // An absent flag must not reset the value stored by a present one.
+            bool flag = false;
+            TOptsNoDefault opts;
+            opts.AddLongOption("first").NoArgument().SetFlag(&flag);
+            opts.AddLongOption("second").NoArgument().SetFlag(&flag);
+            TOptsParseResultTestWrapper r(&opts, {"cmd", "--first"});
+            UNIT_ASSERT(flag);
+        }
+        for (bool enable : {true, false}) {
+            bool flag = false;
+            TOptsNoDefault opts;
+            opts.AddLongOption("no-feature").StoreFalse(&flag);
+            opts.AddLongOption("feature").StoreTrue(&flag);
+            TOptsParseResultTestWrapper r(&opts, {"cmd", enable ? "--feature" : "--no-feature"});
+            UNIT_ASSERT_VALUES_EQUAL(flag, enable);
+        }
+        {
+            // With no flags given, the option registered last defines the initial value.
+            bool flag = true;
+            TOptsNoDefault opts;
+            opts.AddLongOption("no-feature").StoreFalse(&flag);
+            opts.AddLongOption("feature").StoreTrue(&flag);
+            TOptsParseResultTestWrapper r(&opts, {"cmd"});
+            UNIT_ASSERT(!flag);
+        }
+    }
+
     Y_UNIT_TEST(TestDefaultValue) {
         TOptsNoDefault opts;
         opts.AddLongOption("path").DefaultValue("/etc");

@@ -669,9 +669,16 @@ namespace NLastGetopt {
             return StoreResultT<T>(target, def);
         }
 
-        // Sugar for storing flags (option without arguments) to boolean vars
+        // Sugar for storing flags (option without arguments) to boolean vars.
+        //
+        // NB: if two options with the same target imply different initial values
+        // (e.g. StoreTrue and StoreFalse), the option registered last wins.
         TOpt& SetFlag(bool* target) {
-            return DefaultValue("0").StoreResult(target, true);
+            // The target is reset to false right away, not by a default value handler:
+            // such a handler fires after all the present options are handled,
+            // so it would overwrite the value stored by another option with the same target.
+            *target = false;
+            return StoreResult(target, true);
         }
 
         // Similar to store_true in Python's argparse
@@ -681,6 +688,8 @@ namespace NLastGetopt {
 
         // Similar to store_false in Python's argparse
         TOpt& StoreFalse(bool* target) {
+            // The target is set to true right away, see SetFlag for details.
+            *target = true;
             return NoArgument().StoreResult(target, false);
         }
 
