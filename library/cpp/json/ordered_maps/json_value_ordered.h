@@ -11,6 +11,9 @@
 #include <util/generic/utility.h>
 #include <util/generic/yexception.h>
 #include <util/system/compiler.h>
+#include <util/system/yassert.h>
+
+#include <utility>
 
 namespace NJson::NOrderedJson {
     enum EJsonValueType {
@@ -76,6 +79,26 @@ namespace NJson::NOrderedJson {
 
         EJsonValueType GetType() const noexcept;
         TJsonValue& SetType(EJsonValueType type) Y_LIFETIME_BOUND;
+
+        struct TUndefined {};
+
+        // Dispatch just this node, without numeric coercion or traversal. Strings and
+        // containers are borrowed from *this and are invalidated by mutation.
+        template <class TVisitor>
+        decltype(auto) Visit(TVisitor&& visitor) const & {
+            switch (Type) {
+                case JSON_UNDEFINED: return std::forward<TVisitor>(visitor)(TUndefined{});
+                case JSON_NULL: return std::forward<TVisitor>(visitor)(nullptr);
+                case JSON_BOOLEAN: return std::forward<TVisitor>(visitor)(Value.Boolean);
+                case JSON_INTEGER: return std::forward<TVisitor>(visitor)(Value.Integer);
+                case JSON_UINTEGER: return std::forward<TVisitor>(visitor)(Value.UInteger);
+                case JSON_DOUBLE: return std::forward<TVisitor>(visitor)(Value.Double);
+                case JSON_STRING: return std::forward<TVisitor>(visitor)(Value.String);
+                case JSON_MAP: return std::forward<TVisitor>(visitor)(std::as_const(*Value.Map));
+                case JSON_ARRAY: return std::forward<TVisitor>(visitor)(std::as_const(*Value.Array));
+            }
+            Y_UNREACHABLE();
+        }
 
         TJsonValue& SetValue(const TJsonValue& value) Y_LIFETIME_BOUND;
         TJsonValue& SetValue(TJsonValue&& value) Y_LIFETIME_BOUND;

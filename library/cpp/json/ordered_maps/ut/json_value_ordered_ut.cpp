@@ -4,9 +4,56 @@
 
 #include <util/stream/input.h>
 
+#include <type_traits>
+
 using namespace NJson::NOrderedJson;
 
 Y_UNIT_TEST_SUITE(TJsonValueTest) {
+    Y_UNIT_TEST(VisitExactTypeAndBorrowContainers) {
+        struct TVisitor {
+            EJsonValueType operator()(TJsonValue::TUndefined) const { return JSON_UNDEFINED; }
+            EJsonValueType operator()(std::nullptr_t) const { return JSON_NULL; }
+            EJsonValueType operator()(bool) const { return JSON_BOOLEAN; }
+            EJsonValueType operator()(long long) const { return JSON_INTEGER; }
+            EJsonValueType operator()(unsigned long long) const { return JSON_UINTEGER; }
+            EJsonValueType operator()(double) const { return JSON_DOUBLE; }
+            EJsonValueType operator()(const TString&) const { return JSON_STRING; }
+            EJsonValueType operator()(const TJsonValue::TMapType&) const { return JSON_MAP; }
+            EJsonValueType operator()(const TJsonValue::TArray&) const { return JSON_ARRAY; }
+        };
+        const TJsonValue values[] = {TJsonValue(), JSON_NULL, true, 1LL, 1ULL, 1.0, "str", JSON_MAP, JSON_ARRAY};
+        for (const auto& value : values) {
+            UNIT_ASSERT_VALUES_EQUAL(value.Visit(TVisitor{}), value.GetType());
+        }
+        const auto address = [](const auto& value) -> const void* { return &value; };
+        UNIT_ASSERT_EQUAL(values[6].Visit(address), &values[6].GetString());
+        UNIT_ASSERT_EQUAL(values[7].Visit(address), &values[7].GetMap());
+        UNIT_ASSERT_EQUAL(values[8].Visit(address), &values[8].GetArray());
+    }
+
+    Y_UNIT_TEST(VisitPreservesMapOrder) {
+        TJsonValue value(JSON_MAP);
+        value["z"] = 1;
+        value["a"] = 2;
+        value["m"] = 3;
+
+        const auto keys = value.Visit([](auto&& payload) -> TString {
+            using T = std::decay_t<decltype(payload)>;
+            if constexpr (std::is_same_v<T, TJsonValue::TMapType>) {
+                static_assert(std::is_const_v<std::remove_reference_t<decltype(payload)>>);
+                TString result;
+                for (const auto& item : payload) {
+                    result += item.first;
+                    result += ';';
+                }
+                return result;
+            } else {
+                return {};
+            }
+        });
+        UNIT_ASSERT_VALUES_EQUAL(keys, "z;a;m;");
+    }
+
     Y_UNIT_TEST(Equal) {
         UNIT_ASSERT(1 == TJsonValue(1));
         UNIT_ASSERT(TJsonValue(1) == 1);
