@@ -67,6 +67,7 @@ bool TElasticQueue::Add(IObjectInQueue* obj) {
 }
 
 void TElasticQueue::Start(size_t threadCount, size_t maxQueueSize) {
+    Y_ENSURE(maxQueueSize > 0);
     MaxQueueSize_ = maxQueueSize;
     CurrentMaxQueueSize_ = maxQueueSize;
     SlaveQueue_->Start(threadCount, maxQueueSize);
