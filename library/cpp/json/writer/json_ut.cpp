@@ -159,6 +159,51 @@ Y_UNIT_TEST_SUITE(JsonWriter) {
         const char exp[] = "{\"0\":{\"succ\":1,\"zero\":0},\"1\":1,\"2\":2}";
         UNIT_ASSERT_STRINGS_EQUAL(exp, w.Str());
     }
+    Y_UNIT_TEST(WriteJsonValueScalarTypes) {
+        using namespace NJson;
+        TJsonValue val(JSON_ARRAY);
+        val.AppendValue(TJsonValue());
+        val.AppendValue(TJsonValue(JSON_NULL));
+        val.AppendValue(false);
+        val.AppendValue(true);
+        val.AppendValue(std::numeric_limits<long long>::min());
+        val.AppendValue(std::numeric_limits<long long>::max());
+        val.AppendValue(std::numeric_limits<unsigned long long>::max());
+        val.AppendValue(1.0);
+        val.AppendValue(TString("a\0b", 3));
+        val.AppendValue(TJsonValue(JSON_MAP));
+        val.AppendValue(TJsonValue(JSON_ARRAY));
+
+        NJsonWriter::TBuf w;
+        w.WriteJsonValue(&val);
+
+        const char exp[] = R"([null,null,false,true,-9223372036854775808,9223372036854775807,18446744073709551615,1,"a\u0000b",{},[]])";
+        UNIT_ASSERT_STRINGS_EQUAL(exp, w.Str());
+    }
+    Y_UNIT_TEST(WriteJsonValueFormattingOptions) {
+        using namespace NJson;
+        TJsonValue val(JSON_MAP);
+        val["z"].AppendValue(2.71828);
+        val["a"]["z"] = TString("<\0>", 3);
+        val["a"]["a"] = 3.14159;
+
+        NJsonWriter::TBuf w(NJsonWriter::HEM_DONT_ESCAPE_HTML);
+        w.SetIndentSpaces(2);
+        w.WriteJsonValue(&val, true, PREC_POINT_DIGITS, 2);
+
+        const char exp[] = "{\n"
+                           "  \"a\":\n"
+                           "    {\n"
+                           "      \"a\":3.14,\n"
+                           "      \"z\":\"\\u003C\\u0000\\u003E\"\n"
+                           "    },\n"
+                           "  \"z\":\n"
+                           "    [\n"
+                           "      2.72\n"
+                           "    ]\n"
+                           "}";
+        UNIT_ASSERT_STRINGS_EQUAL(exp, w.Str());
+    }
     Y_UNIT_TEST(Unescaped) {
         NJsonWriter::TBuf buf(NJsonWriter::HEM_UNSAFE);
         buf.WriteString("</security>'");
