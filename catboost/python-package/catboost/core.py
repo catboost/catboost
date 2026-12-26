@@ -820,7 +820,6 @@ class Pool(_PoolBase):
         log_cerr : stream or callback (default=None)
             Error stream or callback for logging
             If None is specified, sys.stderr is used
-
         """
         with log_fixup(log_cout, log_cerr):
             if data is not None:
@@ -2017,7 +2016,9 @@ class _CatBoostBase(object):
         shap_calc_type,
         sage_n_samples,
         sage_batch_size,
-        sage_detect_convergence
+        sage_detect_convergence,
+        ntree_start=0,
+        ntree_end=0
     ):
         return self._object._calc_fstr(
             type.name,
@@ -2031,7 +2032,9 @@ class _CatBoostBase(object):
             shap_calc_type,
             sage_n_samples,
             sage_batch_size,
-            sage_detect_convergence
+            sage_detect_convergence,
+            ntree_start,
+            ntree_end
         )
 
     def _calc_ostr(self, train_pool, test_pool, top_size, ostr_type, update_method, importance_values_sign, thread_count, verbose):
@@ -3527,7 +3530,8 @@ class CatBoost(_CatBoostBase):
                                thread_count=-1, verbose=False, fstr_type=None, shap_mode="Auto",
                                model_output="Raw", interaction_indices=None, shap_calc_type="Regular",
                                reference_data=None, sage_n_samples=128, sage_batch_size=512,
-                               sage_detect_convergence=True, log_cout=None, log_cerr=None):
+                               sage_detect_convergence=True, log_cout=None, log_cerr=None,
+                               ntree_start=0, ntree_end=0):
         """
         Get features importance
 
@@ -3624,6 +3628,19 @@ class CatBoost(_CatBoostBase):
             If set True, sage values calculation will be stopped either when sage values converge
             or when sage_n_samples iterations of algorithm pass
 
+        ntree_start : int, optional (default=0)
+            Used only for ShapValues and ShapInteractionValues types.
+            SHAP values are calculated for the trees with indices in the interval
+            [ntree_start, ntree_end) (zero-based indexing), the same way as in predict.
+            This allows using only a part of the model, e.g. the first trees,
+            which can be much faster for models with many trees.
+
+        ntree_end : int, optional (default=0)
+            Used only for ShapValues and ShapInteractionValues types.
+            SHAP values are calculated for the trees with indices in the interval
+            [ntree_start, ntree_end) (zero-based indexing).
+            If value equals to 0 this parameter is ignored and ntree_end equals to tree_count_.
+
         log_cout : stream or callback (default=None)
             Output stream or callback for logging
             If None is specified, sys.stdout is used
@@ -3673,6 +3690,18 @@ class CatBoost(_CatBoostBase):
                 else:
                     type = EFstrType.PredictionValuesChange
 
+            if type not in (EFstrType.ShapValues, EFstrType.ShapInteractionValues) and \
+                    (ntree_start != 0 or ntree_end != 0):
+                raise CatBoostError(
+                    "ntree_start and ntree_end are supported only for ShapValues and ShapInteractionValues types."
+                )
+            if ntree_start < 0 or ntree_end < 0:
+                raise CatBoostError("ntree_start and ntree_end should be non-negative.")
+            if ntree_end != 0 and ntree_start >= ntree_end:
+                raise CatBoostError("ntree_start should be less than ntree_end.")
+            if self.tree_count_ is not None and (ntree_start >= self.tree_count_ or ntree_end > self.tree_count_):
+                raise CatBoostError("ntree_start and ntree_end should not exceed the number of trees in the model.")
+
             if type == EFstrType.PredictionDiff:
                 data, _ = self._process_predict_input_data(data, "get_feature_importance", thread_count)
                 if data.num_row() != 2:
@@ -3697,8 +3726,9 @@ class CatBoost(_CatBoostBase):
                     raise CatBoostError("data is empty.")
 
             shap_calc_type = enum_from_enum_or_str(EShapCalcType, shap_calc_type).value
-            fstr, feature_names = self._calc_fstr(type, data, reference_data, thread_count, verbose, model_output, shap_mode, interaction_indices,
-                                                  shap_calc_type, sage_n_samples, sage_batch_size, sage_detect_convergence)
+            fstr, feature_names = self._calc_fstr(
+                type, data, reference_data, thread_count, verbose, model_output, shap_mode, interaction_indices,
+                shap_calc_type, sage_n_samples, sage_batch_size, sage_detect_convergence, ntree_start, ntree_end)
             if type in (EFstrType.PredictionValuesChange, EFstrType.LossFunctionChange,
                         EFstrType.PredictionDiff, EFstrType.SageValues):
                 feature_importances = [value[0] for value in fstr]
