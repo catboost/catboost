@@ -66,7 +66,7 @@ inline bool IsUTF8ContinuationByte(unsigned char c) {
     return (c & static_cast<unsigned char>(0xC0)) == static_cast<unsigned char>(0x80);
 }
 
-//! returns length of the current UTF8 character
+//! @returns length of the current UTF8 character
 //! @param[out] n   length of the current character, it is assigned in case of valid UTF8 byte sequence
 //! @param p        pointer to the current character
 //! @param e        end of the character sequence
@@ -110,7 +110,7 @@ inline RECODE_RESULT GetUTF8CharLen(size_t& n, const unsigned char* p, const uns
     }
 }
 
-//! returns number of characters in UTF8 encoded text, stops immediately if UTF8 byte sequence is wrong
+//! @returns number of characters in UTF8 encoded text, stops immediately if UTF8 byte sequence is wrong
 //! @param text         UTF8 encoded text
 //! @param len          the length of the text in bytes
 //! @param[out] number  number of encoded symbols in the text
