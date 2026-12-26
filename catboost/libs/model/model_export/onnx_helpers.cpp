@@ -46,8 +46,6 @@ const TString TModeNode::BRANCH_EQ = "BRANCH_EQ";
 const TString TModeNode::BRANCH_NEQ = "BRANCH_NEQ";
 const TString TModeNode::LEAF = "LEAF";
 
-static bool HasNonDefaultBinaryThreshold(const TFullModel& model);
-
 void NCB::NOnnx::InitMetadata(
     const TFullModel& model,
     const NJson::TJsonValue& userParameters,
@@ -62,10 +60,8 @@ void NCB::NOnnx::InitMetadata(
 
     const bool hashedInputs = userParameters.Has("onnx_cat_features_input_type")
         && userParameters["onnx_cat_features_input_type"].GetStringSafe() == "hashed";
-    if (hashedInputs || !model.ModelTrees->GetOneHotFeatures().empty() || HasNonDefaultBinaryThreshold(model)) {
-        // Concat belongs to the standard ONNX operator set. ONNX Runtime guarantees
-        // backward compatibility starting at standard-domain opset 7. Hashed
-        // CTR inference also uses GatherElements, introduced in opset 11.
+    if (AnyOf(onnxModel->graph().node(), [](const auto& node) { return node.domain().empty(); })) {
+        // Hashed CTR graphs use GatherElements, introduced in opset 11.
         auto* standardOpset = onnxModel->add_opset_import();
         standardOpset->set_domain("");
         standardOpset->set_version(hashedInputs ? 11 : 7);
@@ -128,13 +124,6 @@ static bool IsClassifierModel(const TFullModel& model) {
     }
 
     return false;
-}
-
-
-static bool HasNonDefaultBinaryThreshold(const TFullModel& model) {
-    return model.ModelTrees->GetDimensionsCount() == 1
-        && IsClassifierModel(model)
-        && model.GetBinClassProbabilityThreshold() != DEFAULT_BINCLASS_PROBABILITY_THRESHOLD;
 }
 
 
@@ -364,7 +353,7 @@ private:
 
 // Compare raw margins, rather than rounded probabilities: finite margins must
 // still select the positive class at threshold 0 and the negative class at 1.
-static void AddBinaryClassifierOutputs(
+static bool TryAddBinaryClassifierOutputs(
     const TFullModel& model,
     const TString& margin,
     onnx::GraphProto* graph) {
@@ -372,6 +361,9 @@ static void AddBinaryClassifierOutputs(
     TVector<i64> labelsInt;
     TVector<TString> labelsString;
     GetClassLabels(model, &labelsInt, &labelsString);
+    if (labelsInt.empty() && labelsString.empty()) {
+        return false;
+    }
     CB_ENSURE(labelsInt.size() + labelsString.size() == 2,
         "ONNX binary classification requires exactly two class labels");
     TOnnxGraphBuilder builder(graph);
@@ -413,6 +405,7 @@ static void AddBinaryClassifierOutputs(
     builder.Node("Gather", {builder.Constant(labels), indices}, "label");
     InitValueInfo("label", labelType, Nothing(), graph->add_output());
     InitProbabilitiesOutput("probabilities", labelType, graph->add_output());
+    return true;
 }
 
 
@@ -1380,7 +1373,6 @@ static void ConvertHashedCatTreeToOnnxGraph(const TFullModel& model, onnx::Graph
     CB_ENSURE(trees.GetDimensionsCount() == 1 && (loss.empty() || !IsMultiTargetObjective(loss)),
         "ONNX hashed categorical export supports only binary classification and scalar regression");
     CB_ENSURE(trees.IsOblivious(), "ONNX export requires symmetric trees");
-    const bool classifier = IsClassifierModel(model);
     auto singleCategoryMargin = TryExportSingleCategoryMargin(model, graph);
     TOnnxFeaturesLayout layout;
     if (!singleCategoryMargin) {
@@ -1388,12 +1380,10 @@ static void ConvertHashedCatTreeToOnnxGraph(const TFullModel& model, onnx::Graph
     }
     TOnnxCtrGraphBuilder builder(graph);
     const auto margin = singleCategoryMargin ? *singleCategoryMargin : ExportObliviousTreeMargin(model, layout, &builder);
-    if (!classifier) {
+    if (!TryAddBinaryClassifierOutputs(model, margin, graph)) {
         builder.Node("Identity", {margin}, "predictions");
         InitValueInfo("predictions", onnx::TensorProto_DataType_FLOAT, 1, graph->add_output());
-        return;
     }
-    AddBinaryClassifierOutputs(model, margin, graph);
 }
 
 
@@ -1411,11 +1401,6 @@ void NCB::NOnnx::ConvertTreeToOnnxGraph(
     }
     CB_ENSURE(model.ModelTrees->GetCtrFeatures().empty(),
         "ONNX export of CTR models requires onnx_cat_features_input_type='hashed' and prehashed categorical inputs");
-    const bool explicitBinaryOutputs = HasNonDefaultBinaryThreshold(model);
-    // A custom binary threshold uses a scalar margin followed by explicit classification.
-    const bool isClassifierModel = IsClassifierModel(model) && !explicitBinaryOutputs;
-    TString margin;
-
     const TModelTrees& trees = *model.ModelTrees;
 
     const TOnnxFeaturesLayout layout = InitInputs(trees, catFeaturesHashToString, onnxGraph);
@@ -1424,6 +1409,9 @@ void NCB::NOnnx::ConvertTreeToOnnxGraph(
     treesNode->set_domain(onnx::AI_ONNX_ML_DOMAIN);
 
     treesNode->add_input(layout.TreesInputName);
+    const bool customThreshold = trees.GetDimensionsCount() == 1
+        && model.GetBinClassProbabilityThreshold() != DEFAULT_BINCLASS_PROBABILITY_THRESHOLD;
+    const bool isClassifierModel = !customThreshold && IsClassifierModel(model);
     if (isClassifierModel) {
         treesNode->set_op_type("TreeEnsembleClassifier");
 
@@ -1474,19 +1462,17 @@ void NCB::NOnnx::ConvertTreeToOnnxGraph(
 
         AddAttribute("post_transform", "NONE", treesNode);
         AddAttribute("n_targets", i64(1), treesNode);
+        treesNode->add_output("predictions");
     }
 
-    if (explicitBinaryOutputs) {
-        margin = TOnnxGraphBuilder(onnxGraph).NewName();
-        treesNode->add_output(margin);
-    } else if (!isClassifierModel) {
+    const bool hasBinaryOutputs = customThreshold && TryAddBinaryClassifierOutputs(model, "predictions", onnxGraph);
+    if (!isClassifierModel && !hasBinaryOutputs) {
         InitValueInfo(
             "predictions",
             onnx::TensorProto_DataType_FLOAT,
             /*secondDim*/ Nothing(),
             onnxGraph->add_output()
         );
-        treesNode->add_output("predictions");
     }
     auto scaleAndBias = model.GetScaleAndBias();
     TTreesAttributes treesAttributes(isClassifierModel, !scaleAndBias.IsZeroBias(), treesNode->mutable_attribute());
@@ -1509,9 +1495,6 @@ void NCB::NOnnx::ConvertTreeToOnnxGraph(
     }
     for (auto treeIdx : xrange(trees.GetTreeCount())) {
         AddTree(trees, treeIdx, isClassifierModel, layout, &treesAttributes);
-    }
-    if (explicitBinaryOutputs) {
-        AddBinaryClassifierOutputs(model, margin, onnxGraph);
     }
 }
 
