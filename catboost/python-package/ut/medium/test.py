@@ -12795,6 +12795,46 @@ def test_onnx_binary_threshold_extreme_scores(threshold, execution_provider):
         np.testing.assert_array_equal(session.run(['label'], {'features': data})[0], model.predict(data).ravel())
 
 
+def test_onnx_binary_threshold_summed_classifier():
+    pytest.importorskip('onnx')
+    ort = pytest.importorskip('onnxruntime')
+    from catboost.utils import convert_to_onnx_object
+
+    data = np.array([[0], [1], [0], [1]], dtype=np.float32)
+    base = CatBoostClassifier(iterations=1, depth=1, verbose=False, thread_count=1).fit(data, [0, 1, 0, 1])
+    model = to_classifier(sum_models([base, base]))
+    model.set_probability_threshold(0.9)
+    proto = convert_to_onnx_object(model)
+    session = ort.InferenceSession(proto.SerializeToString(), providers=['CPUExecutionProvider'])
+    labels, probabilities = session.run(['label', 'probabilities'], {'features': data})
+    np.testing.assert_array_equal(labels, model.predict(data))
+    np.testing.assert_allclose([[row[label] for label in model.classes_] for row in probabilities],
+                               model.predict_proba(data), atol=1e-6)
+
+
+def test_onnx_binary_threshold_rounded_margin():
+    onnx = pytest.importorskip('onnx')
+    ort = pytest.importorskip('onnxruntime')
+    from catboost.utils import convert_to_onnx_object
+
+    data = np.array([[0], [1], [0], [1]], dtype=np.float32)
+    model = CatBoostClassifier(iterations=1, depth=1, verbose=False, thread_count=1).fit(data, [0, 1, 0, 1])
+    # The second leaf rounds up to the next float after 1 when exported.
+    model.set_leaf_values(np.array([1.0, 1.0 + 3 * 2**-25]))
+    threshold = float(model.predict_proba(data)[1, 1])
+    model.set_probability_threshold(threshold)
+
+    proto = convert_to_onnx_object(model)
+    tree = next(node for node in proto.graph.node if node.op_type == 'TreeEnsembleRegressor')
+    margin_name = tree.output[0]
+    proto.graph.output.append(onnx.helper.make_tensor_value_info(margin_name, onnx.TensorProto.FLOAT, [None, 1]))
+    session = ort.InferenceSession(proto.SerializeToString(), providers=['CPUExecutionProvider'])
+    labels, margins = session.run(['label', margin_name], {'features': data})
+    logit_threshold = np.log(threshold / (1. - threshold))
+    np.testing.assert_array_equal(labels, margins.ravel().astype(np.float64) > logit_threshold)
+    np.testing.assert_array_equal(labels, [0, 1, 0, 1])
+
+
 def test_onnx_binary_threshold_default_graph_unchanged():
     from catboost.utils import convert_to_onnx_object
     pytest.importorskip('onnx')
