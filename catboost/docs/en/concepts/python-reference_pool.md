@@ -40,7 +40,7 @@ The description is different for each group of possible types.
 
 **Possible types**
 
-{% cut "{{ python-type--list }}, {{ python-type--numpy-ndarray }}, {{ python-type--pandasDataFrame }}, {{ python-type--pandasSeries }}, polars.DataFrame" %}
+{% cut "{{ python-type--list }}, {{ python-type--numpy-ndarray }}, {{ python-type--pandasDataFrame }}, {{ python-type--pandasSeries }}, polars.DataFrame, polars.LazyFrame" %}
 
 Dataset in the form of a two-dimensional feature matrix.
 
@@ -97,6 +97,7 @@ If `data` parameter points to a file, label data is loaded from it as well. This
 - {{ python-type--pandasDataFrame }}
 - [polars.Series](https://docs.pola.rs/api/python/stable/reference/series/index.html)
 - [polars.DataFrame](https://docs.pola.rs/api/python/stable/reference/dataframe/index.html)
+- [polars.LazyFrame](https://docs.pola.rs/api/python/stable/reference/lazyframe/index.html)
 
 **Default value**
 
@@ -108,7 +109,7 @@ None
 
 A one-dimensional array of categorical columns indices (specified as integers) or names (specified as strings).
 
-Use only if the `data` parameter is a two-dimensional feature matrix (has one of the following types: {{ python-type--list }}, {{ python-type__np_ndarray }}, {{ python-type--pandasDataFrame }}, {{ python-type--pandasSeries }}), polars.DataFrame.
+Use only if the `data` parameter is a two-dimensional feature matrix (has one of the following types: {{ python-type--list }}, {{ python-type__np_ndarray }}, {{ python-type--pandasDataFrame }}, {{ python-type--pandasSeries }}), polars.DataFrame, polars.LazyFrame.
 
 If any elements in this array are specified as names instead of indices, names for all columns must be provided. To do this, either use the `feature_names` parameter of this constructor to explicitly specify them or pass a {{ python-type--pandasDataFrame }} with column names specified in the `data` parameter.
 
@@ -183,7 +184,7 @@ The description is different for each group of possible types.
 
 **Possible types**
 
-{% cut "{{ python-type--list }}, {{ python-type--numpy-ndarray }}, {{ python-type--pandasDataFrame }}, polars.DataFrame" %}
+{% cut "{{ python-type--list }}, {{ python-type--numpy-ndarray }}, {{ python-type--pandasDataFrame }}, polars.DataFrame, polars.LazyFrame" %}
 
 The pairs description in the form of a two-dimensional matrix of shape `N` by 2:
 
@@ -214,7 +215,7 @@ The description is different for each group of possible types.
 **Possible types**
 
 
-{% cut "{{ python-type--list }}, {{ python-type--numpy-ndarray }}, {{ python-type--pandasDataFrame }}, polars.DataFrame" %}
+{% cut "{{ python-type--list }}, {{ python-type--numpy-ndarray }}, {{ python-type--pandasDataFrame }}, polars.DataFrame, polars.LazyFrame" %}
 
 The graph description in the form of a two-dimensional matrix of shape `N` by 2:
 
@@ -399,6 +400,7 @@ Array of formula values for all input objects. The training starts from these va
 - {{ python-type--numpy-ndarray }}
 - [polars.Series](https://docs.pola.rs/api/python/stable/reference/series/index.html)
 - [polars.DataFrame](https://docs.pola.rs/api/python/stable/reference/dataframe/index.html)
+- [polars.LazyFrame](https://docs.pola.rs/api/python/stable/reference/lazyframe/index.html)
 
 **Default value**
 
