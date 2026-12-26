@@ -2823,6 +2823,9 @@ class CatBoost(_CatBoostBase):
             params = train_params["params"]
             train_pool = train_params["train_pool"]
             allow_clear_pool = train_params["allow_clear_pool"]
+            callbacks_wrapper = params.get('callbacks')
+            if callbacks_wrapper is not None:
+                callbacks_wrapper.before_training(self)
 
             with plot_wrapper(plot, plot_file, 'Training plots', [_get_train_dir(params)]):
                 try:
@@ -2872,6 +2875,9 @@ class CatBoost(_CatBoostBase):
                     self.get_feature_importance(data=train_pool, type=EFstrType.PredictionValuesChange)
                 else:
                     self.get_feature_importance(type=EFstrType.PredictionValuesChange)
+
+            if callbacks_wrapper is not None:
+                callbacks_wrapper.after_training(self)
 
         return self
 
@@ -3000,18 +3006,30 @@ class CatBoost(_CatBoostBase):
             If this parameter is a string or os.PathLike, load initial model from the path specified by this string.
 
         callbacks : list, optional (default=None)
-            List of callback objects that are invoked at the end of each iteration.
-            Each callback must implement the `after_iteration(self, info)` method, where `info` has attributes:
+            List of callback objects invoked during training. Each callback may implement
+            any of the following methods (at least one is required):
+                `before_training(self, model)`
+                    Invoked once before training starts, with the model being trained.
+                `before_iteration(self, info)`
+                    Invoked before each iteration. Returning False stops training
+                    before that iteration is trained.
+                `after_iteration(self, info)`
+                    Invoked at the end of each iteration. Returning False stops training.
+                `after_training(self, model)`
+                    Invoked once after training has finished, with the trained model.
+            For the iteration hooks, `info` has attributes:
                 iteration : int
-                    Number of completed iterations (starts from 1).
+                    For `after_iteration`, the number of completed iterations (starts from 1).
+                    For `before_iteration`, the number of the iteration that is about to
+                    start (starts from 1).
                 metrics : dict
                     Metric values for all completed iterations, in the same format as `get_evals_result()`:
                     {'learn': {metric_name: [values]}, 'validation': {metric_name: [values]}}.
                     If several evaluation datasets are passed in `eval_set`, their keys are
                     'validation_0', 'validation_1', ... instead of 'validation'.
                     If no evaluation datasets are passed, there are no validation keys, only 'learn'.
-            The method must return True to continue training or False to stop it.
-            Callbacks are invoked in the listed order; the callbacks after the one that returned False are skipped.
+            Callbacks are invoked in the listed order; for the iteration hooks, the callbacks
+            after the one that returned False are skipped.
             Supported only for training on CPU.
 
         log_cout : stream or callback (default=None)
@@ -5696,18 +5714,30 @@ class CatBoostClassifier(CatBoost):
             If this parameter is a string or os.PathLike, load initial model from the path specified by this string.
 
         callbacks : list, optional (default=None)
-            List of callback objects that are invoked at the end of each iteration.
-            Each callback must implement the `after_iteration(self, info)` method, where `info` has attributes:
+            List of callback objects invoked during training. Each callback may implement
+            any of the following methods (at least one is required):
+                `before_training(self, model)`
+                    Invoked once before training starts, with the model being trained.
+                `before_iteration(self, info)`
+                    Invoked before each iteration. Returning False stops training
+                    before that iteration is trained.
+                `after_iteration(self, info)`
+                    Invoked at the end of each iteration. Returning False stops training.
+                `after_training(self, model)`
+                    Invoked once after training has finished, with the trained model.
+            For the iteration hooks, `info` has attributes:
                 iteration : int
-                    Number of completed iterations (starts from 1).
+                    For `after_iteration`, the number of completed iterations (starts from 1).
+                    For `before_iteration`, the number of the iteration that is about to
+                    start (starts from 1).
                 metrics : dict
                     Metric values for all completed iterations, in the same format as `get_evals_result()`:
                     {'learn': {metric_name: [values]}, 'validation': {metric_name: [values]}}.
                     If several evaluation datasets are passed in `eval_set`, their keys are
                     'validation_0', 'validation_1', ... instead of 'validation'.
                     If no evaluation datasets are passed, there are no validation keys, only 'learn'.
-            The method must return True to continue training or False to stop it.
-            Callbacks are invoked in the listed order; the callbacks after the one that returned False are skipped.
+            Callbacks are invoked in the listed order; for the iteration hooks, the callbacks
+            after the one that returned False are skipped.
             Supported only for training on CPU.
 
         log_cout : stream or callback (default=None)
@@ -6350,18 +6380,30 @@ class CatBoostRegressor(CatBoost):
             If this parameter is a string or os.PathLike, load initial model from the path specified by this string.
 
         callbacks : list, optional (default=None)
-            List of callback objects that are invoked at the end of each iteration.
-            Each callback must implement the `after_iteration(self, info)` method, where `info` has attributes:
+            List of callback objects invoked during training. Each callback may implement
+            any of the following methods (at least one is required):
+                `before_training(self, model)`
+                    Invoked once before training starts, with the model being trained.
+                `before_iteration(self, info)`
+                    Invoked before each iteration. Returning False stops training
+                    before that iteration is trained.
+                `after_iteration(self, info)`
+                    Invoked at the end of each iteration. Returning False stops training.
+                `after_training(self, model)`
+                    Invoked once after training has finished, with the trained model.
+            For the iteration hooks, `info` has attributes:
                 iteration : int
-                    Number of completed iterations (starts from 1).
+                    For `after_iteration`, the number of completed iterations (starts from 1).
+                    For `before_iteration`, the number of the iteration that is about to
+                    start (starts from 1).
                 metrics : dict
                     Metric values for all completed iterations, in the same format as `get_evals_result()`:
                     {'learn': {metric_name: [values]}, 'validation': {metric_name: [values]}}.
                     If several evaluation datasets are passed in `eval_set`, their keys are
                     'validation_0', 'validation_1', ... instead of 'validation'.
                     If no evaluation datasets are passed, there are no validation keys, only 'learn'.
-            The method must return True to continue training or False to stop it.
-            Callbacks are invoked in the listed order; the callbacks after the one that returned False are skipped.
+            Callbacks are invoked in the listed order; for the iteration hooks, the callbacks
+            after the one that returned False are skipped.
             Supported only for training on CPU.
 
         log_cout : stream or callback (default=None)
@@ -6775,18 +6817,30 @@ class CatBoostRanker(CatBoost):
             Continue training starting from the existing model.
             If this parameter is a string or os.PathLike, load initial model from the path specified by this string.
         callbacks : list, optional (default=None)
-            List of callback objects that are invoked at the end of each iteration.
-            Each callback must implement the `after_iteration(self, info)` method, where `info` has attributes:
+            List of callback objects invoked during training. Each callback may implement
+            any of the following methods (at least one is required):
+                `before_training(self, model)`
+                    Invoked once before training starts, with the model being trained.
+                `before_iteration(self, info)`
+                    Invoked before each iteration. Returning False stops training
+                    before that iteration is trained.
+                `after_iteration(self, info)`
+                    Invoked at the end of each iteration. Returning False stops training.
+                `after_training(self, model)`
+                    Invoked once after training has finished, with the trained model.
+            For the iteration hooks, `info` has attributes:
                 iteration : int
-                    Number of completed iterations (starts from 1).
+                    For `after_iteration`, the number of completed iterations (starts from 1).
+                    For `before_iteration`, the number of the iteration that is about to
+                    start (starts from 1).
                 metrics : dict
                     Metric values for all completed iterations, in the same format as `get_evals_result()`:
                     {'learn': {metric_name: [values]}, 'validation': {metric_name: [values]}}.
                     If several evaluation datasets are passed in `eval_set`, their keys are
                     'validation_0', 'validation_1', ... instead of 'validation'.
                     If no evaluation datasets are passed, there are no validation keys, only 'learn'.
-            The method must return True to continue training or False to stop it.
-            Callbacks are invoked in the listed order; the callbacks after the one that returned False are skipped.
+            Callbacks are invoked in the listed order; for the iteration hooks, the callbacks
+            after the one that returned False are skipped.
             Supported only for training on CPU.
 
         log_cout : stream or callback (default=None)
@@ -7821,11 +7875,40 @@ def to_ranker(model):
 
 
 class _TrainCallbacksWrapper(object):
+    _HOOKS = ('before_training', 'before_iteration', 'after_iteration', 'after_training')
+
     def __init__(self, callbacks):
-        self._callbacks = callbacks
+        self._callbacks = list(callbacks)
+        for cb in self._callbacks:
+            if not any(callable(getattr(cb, hook, None)) for hook in self._HOOKS):
+                raise CatBoostError(
+                    "Callback {!r} must implement at least one of: {}".format(
+                        cb, ', '.join(self._HOOKS)
+                    )
+                )
+
+    def before_training(self, model):
+        for cb in self._callbacks:
+            hook = getattr(cb, 'before_training', None)
+            if hook is not None:
+                hook(model)
+
+    def before_iteration(self, info):
+        for cb in self._callbacks:
+            hook = getattr(cb, 'before_iteration', None)
+            if hook is not None and not hook(info):
+                return False
+        return True
 
     def after_iteration(self, info):
         for cb in self._callbacks:
-            if not cb.after_iteration(info):
+            hook = getattr(cb, 'after_iteration', None)
+            if hook is not None and not hook(info):
                 return False
         return True
+
+    def after_training(self, model):
+        for cb in self._callbacks:
+            hook = getattr(cb, 'after_training', None)
+            if hook is not None:
+                hook(model)
