@@ -99,8 +99,6 @@ namespace NCB {
 
         onnx::ModelProto outModel;
 
-        NCB::NOnnx::InitMetadata(model, userParameters, &outModel);
-
         TMaybe<TString> graphName;
         if (userParameters.Has("onnx_graph_name")) {
             graphName = userParameters["onnx_graph_name"].GetStringSafe();
@@ -108,6 +106,7 @@ namespace NCB {
 
         NCB::NOnnx::ConvertTreeToOnnxGraph(model, graphName, outModel.mutable_graph(), catFeaturesHashToString);
 
+        NCB::NOnnx::InitMetadata(model, userParameters, &outModel);
         TString data = outModel.SerializeAsStringOrThrow();
         oStream->Write(data);
     }
