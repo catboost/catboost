@@ -1841,6 +1841,74 @@ def test_onnx_export(problem_type, boost_from_average):
     return compare_canonical_models(output_onnx_model_path, diff_limit=1e-18)
 
 
+@pytest.mark.parametrize('loss_function', ['MultiRMSE', 'MultiQuantile:alpha=0.2,0.8', 'RMSEWithUncertainty'])
+def test_onnx_export_rejects_multioutput_regression(task_type, loss_function):
+    features = np.arange(32, dtype=np.float32).reshape(-1, 1)
+    target = features[:, 0] ** 2
+    if loss_function == 'MultiRMSE':
+        target = np.column_stack((target, -target))
+    model = CatBoostRegressor(loss_function=loss_function, iterations=3, depth=2, task_type=task_type, verbose=False)
+    model.fit(features, target)
+    with pytest.raises(CatBoostError, match='ONNX export does not support multi-output regression'):
+        model.save_model(test_output_path(OUTPUT_ONNX_MODEL_PATH), format='onnx')
+
+
+@pytest.mark.parametrize('class_count', [2, 3])
+def test_onnx_export_classifier_without_training_params(class_count):
+    ort = pytest.importorskip('onnxruntime')
+    features = np.arange(36, dtype=np.float32).reshape(-1, 1)
+    labels = np.array(['one', 'two', 'three'])[:class_count]
+    target = labels[np.arange(len(features)) % class_count]
+    model = CatBoostClassifier(iterations=4, depth=2, verbose=False).fit(features, target)
+    path = test_output_path('model.json')
+    model.save_model(path, format='json')
+    with open(path, encoding='utf-8') as f:
+        data = json.load(f)
+    del data['model_info']['params']
+    data['model_info'].pop('loss_function', None)
+    with open(path, 'w', encoding='utf-8') as f:
+        json.dump(data, f)
+
+    restored = CatBoost().load_model(path, format='json')
+    onnx_path = test_output_path(OUTPUT_ONNX_MODEL_PATH)
+    restored.save_model(onnx_path, format='onnx')
+    session = ort.InferenceSession(onnx_path, providers=['CPUExecutionProvider'])
+    predicted, _ = session.run(['label', 'probabilities'], {'features': features})
+    np.testing.assert_array_equal(predicted, model.predict(features).ravel())
+
+
+@pytest.mark.parametrize('boost_from_average', [False, True])
+def test_onnx_regression_output_shape(task_type, boost_from_average):
+    onnx = pytest.importorskip('onnx')
+    onnxruntime = pytest.importorskip('onnxruntime')
+    features = np.arange(32, dtype=np.float32).reshape(-1, 1)
+    model = CatBoostRegressor(iterations=5, depth=2, task_type=task_type,
+                             boost_from_average=boost_from_average, verbose=False).fit(features, features[:, 0] ** 2)
+    path = test_output_path(OUTPUT_ONNX_MODEL_PATH)
+    model.save_model(path, format='onnx')
+    proto = onnx.load(path)
+    onnx.checker.check_model(proto, full_check=True)
+    shape = proto.graph.output[0].type.tensor_type.shape
+    assert len(shape.dim) == 2
+    assert shape.dim[0].dim_param == 'N'
+    assert shape.dim[1].dim_value == 1
+    session = onnxruntime.InferenceSession(path, providers=['CPUExecutionProvider'])
+    assert session.get_outputs()[0].shape == ['N', 1]
+    for batch_size in (1, 7, 32):
+        batch = features[:batch_size]
+        predictions = session.run(['predictions'], {'features': batch})[0]
+        assert predictions.shape == (batch_size, 1)
+        assert np.allclose(predictions[:, 0], model.predict(batch), rtol=1e-5, atol=1e-5)
+
+        output_shape = [batch_size if dim == 'N' else dim for dim in session.get_outputs()[0].shape]
+        output = onnxruntime.OrtValue.ortvalue_from_numpy(np.empty(output_shape, dtype=np.float32))
+        binding = session.io_binding()
+        binding.bind_cpu_input('features', batch)
+        binding.bind_ortvalue_output('predictions', output)
+        session.run_with_iobinding(binding)
+        assert np.array_equal(output.numpy(), predictions)
+
+
 @pytest.mark.parametrize(
     'problem_type,boost_from_average',
     ONNX_TEST_PARAMETERS,
