@@ -14,6 +14,7 @@
 #include <contrib/libs/onnx/onnx/common/constants.h>
 #include <google/protobuf/repeated_field.h>
 
+#include <util/generic/algorithm.h>
 #include <util/generic/array_ref.h>
 #include <util/generic/hash_set.h>
 #include <util/generic/mapfindptr.h>
@@ -275,16 +276,16 @@ static void InitProbabilitiesOutput(
 
 struct TTreesAttributes {
     // TreeEnsembleClassifier only
-    onnx::AttributeProto* class_ids;
-    onnx::AttributeProto* class_nodeids;
-    onnx::AttributeProto* class_treeids;
-    onnx::AttributeProto* class_weights;
+    onnx::AttributeProto* class_ids = nullptr;
+    onnx::AttributeProto* class_nodeids = nullptr;
+    onnx::AttributeProto* class_treeids = nullptr;
+    onnx::AttributeProto* class_weights = nullptr;
 
     // TreeEnsembleRegressor only
-    onnx::AttributeProto* target_ids;
-    onnx::AttributeProto* target_nodeids;
-    onnx::AttributeProto* target_treeids;
-    onnx::AttributeProto* target_weights;
+    onnx::AttributeProto* target_ids = nullptr;
+    onnx::AttributeProto* target_nodeids = nullptr;
+    onnx::AttributeProto* target_treeids = nullptr;
+    onnx::AttributeProto* target_weights = nullptr;
 
     onnx::AttributeProto* base_values;  // can be nullptr if model has no bias.
     onnx::AttributeProto* nodes_falsenodeids;
@@ -578,7 +579,8 @@ static void AddTree(
     i64 treeIdx,
     bool isClassifierModel,
     const TOnnxFeaturesLayout& layout,
-    TTreesAttributes* treesAttributes) {
+    TTreesAttributes* treesAttributes,
+    double binaryClassifierBias = 0.0) {
 
     i64 nodeIdx = 0;
 
@@ -660,15 +662,16 @@ static void AddTree(
                     ++leafValue;
                 }
             } else {
+                const float value = (float)(*leafValue + binaryClassifierBias);
                 treesAttributes->class_treeids->add_ints(treeIdx);
                 treesAttributes->class_nodeids->add_ints(nodeIdx);
                 treesAttributes->class_ids->add_ints(0);
-                treesAttributes->class_weights->add_floats(-(float)*leafValue);
+                treesAttributes->class_weights->add_floats(-value);
 
                 treesAttributes->class_treeids->add_ints(treeIdx);
                 treesAttributes->class_nodeids->add_ints(nodeIdx);
                 treesAttributes->class_ids->add_ints(1);
-                treesAttributes->class_weights->add_floats((float)*leafValue);
+                treesAttributes->class_weights->add_floats(value);
 
                 ++leafValue;
             }
@@ -764,9 +767,13 @@ void NCB::NOnnx::ConvertTreeToOnnxGraph(
         treesNode->add_output("predictions");
     }
     auto scaleAndBias = model.GetScaleAndBias();
-    TTreesAttributes treesAttributes(isClassifierModel, !scaleAndBias.IsZeroBias(), treesNode->mutable_attribute());
+    // ONNX Runtime's binary classifier handling of two base_values uses the first class's
+    // score for the second class. Folding the bias into one tree avoids that ambiguity.
+    const bool foldBinaryBias = isClassifierModel && trees.GetDimensionsCount() == 1 && trees.GetTreeCount() > 0;
+    TTreesAttributes treesAttributes(
+        isClassifierModel, !scaleAndBias.IsZeroBias() && !foldBinaryBias, treesNode->mutable_attribute());
 
-    if (!scaleAndBias.IsZeroBias()) {
+    if (!scaleAndBias.IsZeroBias() && !foldBinaryBias) {
         if (isClassifierModel && (trees.GetDimensionsCount() == 1)) {
             const float bias = float(scaleAndBias.GetOneDimensionalBias());
             treesAttributes.base_values->add_floats(-bias);
@@ -783,7 +790,8 @@ void NCB::NOnnx::ConvertTreeToOnnxGraph(
         }
     }
     for (auto treeIdx : xrange(trees.GetTreeCount())) {
-        AddTree(trees, treeIdx, isClassifierModel, layout, &treesAttributes);
+        const double binaryClassifierBias = foldBinaryBias && treeIdx == 0 ? scaleAndBias.GetOneDimensionalBiasOrZero() : 0.0;
+        AddTree(trees, treeIdx, isClassifierModel, layout, &treesAttributes, binaryClassifierBias);
     }
 }
 
@@ -1070,9 +1078,40 @@ static int GetCatFeatureValue(
 }
 
 
+static bool HasBinaryLogisticScores(const onnx::NodeProto& treesNode, const TTreesAttributes& attributes) {
+    bool isLogistic = false;
+    int classCount = 0;
+    for (const auto& attribute : treesNode.attribute()) {
+        if (attribute.name() == "post_transform") {
+            isLogistic = (attribute.s() == "LOGISTIC");
+        } else if (attribute.name() == "classlabels_int64s") {
+            classCount += attribute.ints_size();
+        } else if (attribute.name() == "classlabels_strings") {
+            classCount += attribute.strings_size();
+        }
+    }
+    if (!isLogistic) {
+        return false;
+    }
+
+    CB_ENSURE(attributes.class_ids && attributes.class_ids->ints_size() > 0, "Missing LOGISTIC class ids");
+    const auto& classIds = attributes.class_ids->ints();
+    const auto [minId, maxId] = MinMaxElement(classIds.begin(), classIds.end());
+    CB_ENSURE(*minId >= 0 && *maxId < classCount, "Invalid LOGISTIC class id");
+    // ONNX also allows a single class id for binary models. CatBoost writes
+    // both class ids with opposite weights.
+    if (*minId != 0 || *maxId != 1) {
+        return false;
+    }
+    CB_ENSURE(classCount == 2, "Binary LOGISTIC model must have exactly two class labels");
+    return true;
+}
+
+
 static void PrepareTrees(
     const TTreesAttributes& treesAttributes,
     const bool isClassifierModel,
+    const bool isBinaryLogistic,
     const TOnnxTreesInputInfo& treesInputInfo,
     TVector<THashMap<int, NCB::NOnnx::TOnnxNode>>* trees,
     int* approxDimension,
@@ -1095,6 +1134,9 @@ static void PrepareTrees(
 
         if (nodeMode == TModeNode::LEAF) {
             node.Type = EType::Leaf;
+            if (isBinaryLogistic) {
+                node.Values.resize(2, 0.0);
+            }
         } else {
             node.Type = EType::Inner;
 
@@ -1140,7 +1182,7 @@ static void PrepareTrees(
         if (treeId >= trees->size()) {
             trees->resize(treeId + 1);
         }
-        (*trees)[treeId][nodeId] = node;
+        (*trees)[treeId][nodeId] = std::move(node);
     }
 
     //to set borders to floatfeatures
@@ -1150,25 +1192,39 @@ static void PrepareTrees(
             floatFeatureBorders[floatFeatureIdx].end());
     }
 
-    //consider leaves
-    auto treatLeafNode = [trees](
-        onnx::AttributeProto* treeIds,
-        onnx::AttributeProto* nodeIds,
-        onnx::AttributeProto* values
+    auto treatLeafNode = [&](
+        const onnx::AttributeProto* treeIds,
+        const onnx::AttributeProto* nodeIds,
+        const onnx::AttributeProto* weights
     ) {
-        for (auto idx = 0 ; idx < treeIds->ints_size(); ++idx) {
+        CB_ENSURE(treeIds && nodeIds && weights, "Missing ONNX leaf weights or node ids");
+        const int weightCount = treeIds->ints_size();
+        CB_ENSURE(nodeIds->ints_size() == weightCount && weights->floats_size() == weightCount,
+                  "Inconsistent ONNX leaf weight attributes");
+        if (isBinaryLogistic) {
+            CB_ENSURE(treesAttributes.class_ids->ints_size() == weightCount, "Inconsistent binary LOGISTIC class ids");
+        }
+        for (auto idx : xrange(weightCount)) {
             const size_t treeId = treeIds->ints(idx);
             const int nodeId = nodeIds->ints(idx);
-            const double value = values->floats(idx);
-            CB_ENSURE(treeId < trees->size(), "Invalid class_nodeId " << treeId);
-            (*trees)[treeId][nodeId].Values.emplace_back(value);
+            auto* node = treeId < trees->size() ? (*trees)[treeId].FindPtr(nodeId) : nullptr;
+            CB_ENSURE(node && node->Type == EType::Leaf, "ONNX weights must refer to a leaf");
+            const double weight = weights->floats(idx);
+            if (isBinaryLogistic) {
+                node->Values[treesAttributes.class_ids->ints(idx)] += weight;
+            } else {
+                node->Values.push_back(weight);
+            }
         }
     };
     if (isClassifierModel) {
         treatLeafNode(treesAttributes.class_treeids, treesAttributes.class_nodeids, treesAttributes.class_weights);
-        //setup approxDimension
-        const auto anyIdxNodeIdLeaf = treesAttributes.class_nodeids->ints(0);
-        *approxDimension = static_cast<int>((*trees)[0][anyIdxNodeIdLeaf].Values.size());
+        if (!isBinaryLogistic) {
+            CB_ENSURE(treesAttributes.class_treeids->ints_size() > 0, "Missing ONNX class weights");
+            const auto treeId = treesAttributes.class_treeids->ints(0);
+            const auto nodeId = treesAttributes.class_nodeids->ints(0);
+            *approxDimension = static_cast<int>((*trees)[treeId].at(nodeId).Values.size());
+        }
     } else {
         treatLeafNode(treesAttributes.target_treeids, treesAttributes.target_nodeids, treesAttributes.target_weights);
     }
@@ -1220,15 +1276,42 @@ static void ConfigureSymmetricTrees(const onnx::GraphProto& onnxGraph, TFullMode
     TVector<TCatFeature> catFeatures;
     TVector<THashMap<int, NCB::NOnnx::TOnnxNode>> trees;
     int approxDimension = 1;
+    const bool isBinaryLogistic = isClassifierModel && HasBinaryLogisticScores(*treesNode, treesAttributes);
     PrepareTrees(
         treesAttributes,
         isClassifierModel,
+        isBinaryLogistic,
         treesInputInfo,
         &trees,
         &approxDimension,
         &floatFeatures,
         &catFeatures
     );
+
+    TVector<double> bias;
+    if (treesAttributes.base_values != nullptr) {
+        const auto& baseValues = treesAttributes.base_values->floats();
+        bias.assign(baseValues.begin(), baseValues.end());
+    }
+
+    if (isBinaryLogistic) {
+        // With one CatBoost margin, predict_proba applies sigmoid once.
+        for (auto& tree : trees) {
+            for (auto& [nodeId, node] : tree) {
+                if (node.Type == EType::Leaf) {
+                    CB_ENSURE(
+                        node.Values[0] == -node.Values[1],
+                        "Binary LOGISTIC class weights must be opposite"
+                    );
+                    node.Values = {node.Values[1]};
+                }
+            }
+        }
+        if (!bias.empty()) {
+            CB_ENSURE(bias.size() == 2 && bias[0] == -bias[1], "Binary LOGISTIC base values must be opposite");
+            bias = {bias[1]};
+        }
+    }
 
     TNonSymmetricTreeModelBuilder treeBuilder(floatFeatures, catFeatures, {}, {}, approxDimension);
 
@@ -1237,11 +1320,7 @@ static void ConfigureSymmetricTrees(const onnx::GraphProto& onnxGraph, TFullMode
     }
 
     treeBuilder.Build(fullModel->ModelTrees.GetMutable());
-    if (treesAttributes.base_values != nullptr) {
-        TVector<double> bias;
-        for (size_t idx: xrange(treesAttributes.base_values->floats_size())) {
-            bias.push_back(treesAttributes.base_values->floats(idx));
-        }
+    if (!bias.empty()) {
         fullModel->SetScaleAndBias({1., bias});
     }
 
