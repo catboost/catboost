@@ -821,6 +821,10 @@ class Pool(_PoolBase):
             Error stream or callback for logging
             If None is specified, sys.stderr is used
 
+        data_can_be_none : bool, default=False
+            Technical parameter for internal usage when data is properly initialized after `Pool` object creation.
+            Should not usually be used.
+
         """
         with log_fixup(log_cout, log_cerr):
             if data is not None:
