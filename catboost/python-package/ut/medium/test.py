@@ -5083,6 +5083,47 @@ def test_shap_feature_importance_asymmetric_and_symmetric(task_type):
     assert np.all(shap_symm - shap_asymm < 1e-8)
 
 
+def test_shap_feature_importance_ntree_range(task_type):
+    pool = Pool(TRAIN_FILE, column_description=CD_FILE)
+    model = CatBoostClassifier(
+        iterations=10,
+        learning_rate=0.03,
+        max_ctr_complexity=1,
+        task_type=task_type,
+        gpu_ram_part=TEST_GPU_RAM_PART,
+        devices='0')
+    model.fit(pool)
+
+    # only the first trees are used: SHAP values sum up to the prediction of the truncated model
+    shaps_first_trees = np.array(model.get_feature_importance(
+        type=EFstrType.ShapValues, data=pool, ntree_end=4))
+    assert np.allclose(
+        model.predict(pool, prediction_type='RawFormulaVal', ntree_end=4),
+        np.sum(shaps_first_trees, axis=1))
+
+    # an arbitrary tree interval gives the same result as SHAP values of the shrunk model
+    shaps_range = np.array(model.get_feature_importance(
+        type=EFstrType.ShapValues, data=pool, ntree_start=2, ntree_end=7))
+    shrunk_model = model.copy()
+    shrunk_model.shrink(ntree_start=2, ntree_end=7)
+    assert np.allclose(
+        shaps_range,
+        np.array(shrunk_model.get_feature_importance(type=EFstrType.ShapValues, data=pool)))
+
+    # the whole interval is the same as the default calculation
+    assert np.allclose(
+        np.array(model.get_feature_importance(type=EFstrType.ShapValues, data=pool)),
+        np.array(model.get_feature_importance(
+            type=EFstrType.ShapValues, data=pool, ntree_start=0, ntree_end=model.tree_count_)))
+
+    with pytest.raises(CatBoostError):
+        model.get_feature_importance(type=EFstrType.ShapValues, data=pool, ntree_start=7, ntree_end=2)
+    with pytest.raises(CatBoostError):
+        model.get_feature_importance(type=EFstrType.ShapValues, data=pool, ntree_end=model.tree_count_ + 1)
+    with pytest.raises(CatBoostError):
+        model.get_feature_importance(type=EFstrType.PredictionValuesChange, data=pool, ntree_end=4)
+
+
 def test_approximate_shap_feature_importance_asymmetric_and_symmetric(task_type):
     pool = Pool(TRAIN_FILE, column_description=CD_FILE)
     model = CatBoostClassifier(

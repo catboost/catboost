@@ -466,6 +466,32 @@ static bool AllFeatureIdsEmpty(TConstArrayRef<TFeatureMetaInfo> featuresMetaInfo
 }
 
 
+// Validates [ntreeStart, ntreeEnd) tree interval (ntreeEnd == 0 means up to the last tree)
+// and, if it is not the whole model, returns a copy of the model containing only these trees
+// in truncatedModel. Returns a reference to the model that should be used for SHAP calculation,
+// i.e. either the original model or truncatedModel.
+static const TFullModel& GetModelForShapTreeRange(
+    const TFullModel& model,
+    int ntreeStart,
+    int ntreeEnd,
+    TFullModel* truncatedModel)
+{
+    CB_ENSURE(ntreeStart >= 0 && ntreeEnd >= 0, "ntree_start and ntree_end should be non-negative");
+    const int treeCount = SafeIntegerCast<int>(model.GetTreeCount());
+    if (ntreeEnd == 0) {
+        ntreeEnd = treeCount;
+    }
+    CB_ENSURE(ntreeStart < ntreeEnd, "ntree_start should be less than ntree_end");
+    CB_ENSURE(
+        ntreeEnd <= treeCount,
+        "ntree_end should not be greater than the number of trees in the model");
+    if (ntreeStart == 0 && ntreeEnd == treeCount) {
+        return model;
+    }
+    *truncatedModel = model.CopyTreeRange(ntreeStart, ntreeEnd);
+    return *truncatedModel;
+}
+
 TVector<TVector<double>> GetFeatureImportances(
     const EFstrType fstrType,
     const TFullModel& model,
@@ -478,7 +504,9 @@ TVector<TVector<double>> GetFeatureImportances(
     EExplainableModelOutput modelOutputType,
     size_t sageNSamples,
     size_t sageBatchSize,
-    bool sageDetectConvergence)
+    bool sageDetectConvergence,
+    int ntreeStart,
+    int ntreeEnd)
 {
     TSetLoggingVerboseOrSilent inThisScope(logPeriod);
     CB_ENSURE(model.GetTreeCount(), "Model is not trained");
@@ -487,6 +515,11 @@ TVector<TVector<double>> GetFeatureImportances(
     }
     if (fstrType != EFstrType::PredictionValuesChange) {
         CB_ENSURE_SCALE_IDENTITY(model.GetScaleAndBias(), "feature importance");
+    }
+    if (fstrType != EFstrType::ShapValues) {
+        CB_ENSURE(
+            ntreeStart == 0 && ntreeEnd == 0,
+            "ntree_start and ntree_end are supported only for ShapValues and ShapInteractionValues");
     }
     switch (fstrType) {
         case EFstrType::PredictionValuesChange:
@@ -509,8 +542,10 @@ TVector<TVector<double>> GetFeatureImportances(
             NPar::TLocalExecutor localExecutor;
             localExecutor.RunAdditionalThreads(threadCount - 1);
 
+            TFullModel truncatedModel;
+            const TFullModel& shapModel = GetModelForShapTreeRange(model, ntreeStart, ntreeEnd, &truncatedModel);
             return CalcShapValues(
-                model,
+                shapModel,
                 *dataset,
                 referenceDataset,
                 /*fixedFeatureParams*/ Nothing(),
@@ -558,7 +593,9 @@ TVector<TVector<TVector<double>>> GetFeatureImportancesMulti(
     EPreCalcShapValues mode,
     int logPeriod,
     ECalcTypeShapValues calcType,
-    EExplainableModelOutput modelOutputType)
+    EExplainableModelOutput modelOutputType,
+    int ntreeStart,
+    int ntreeEnd)
 {
     TSetLoggingVerboseOrSilent inThisScope(logPeriod);
     CB_ENSURE(model.GetTreeCount(), "Model is not trained");
@@ -571,8 +608,10 @@ TVector<TVector<TVector<double>>> GetFeatureImportancesMulti(
     NPar::TLocalExecutor localExecutor;
     localExecutor.RunAdditionalThreads(threadCount - 1);
 
+    TFullModel truncatedModel;
+    const TFullModel& shapModel = GetModelForShapTreeRange(model, ntreeStart, ntreeEnd, &truncatedModel);
     return CalcShapValuesMulti(
-        model,
+        shapModel,
         *dataset,
         referenceDataset,
         /*fixedFeatureParams*/ Nothing(),
@@ -592,7 +631,9 @@ TVector<TVector<TVector<TVector<double>>>> CalcShapFeatureInteractionMulti(
     int threadCount,
     EPreCalcShapValues mode,
     int logPeriod,
-    ECalcTypeShapValues calcType)
+    ECalcTypeShapValues calcType,
+    int ntreeStart,
+    int ntreeEnd)
 {
     ValidateFeatureInteractionParams(fstrType, model, dataset, calcType);
     if (pairOfFeatures.Defined()) {
@@ -603,8 +644,10 @@ TVector<TVector<TVector<TVector<double>>>> CalcShapFeatureInteractionMulti(
     NPar::TLocalExecutor localExecutor;
     localExecutor.RunAdditionalThreads(threadCount - 1);
 
+    TFullModel truncatedModel;
+    const TFullModel& shapModel = GetModelForShapTreeRange(model, ntreeStart, ntreeEnd, &truncatedModel);
     return CalcShapInteractionValuesMulti(
-        model,
+        shapModel,
         *dataset,
         pairOfFeatures,
         logPeriod,

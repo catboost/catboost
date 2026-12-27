@@ -974,7 +974,9 @@ cdef extern from "catboost/libs/fstr/calc_fstr.h":
         EExplainableModelOutput modelOutputType,
         size_t sageNSamples,
         size_t sageBatchSize,
-        bool_t sageDetectConvergence
+        bool_t sageDetectConvergence,
+        int ntreeStart,
+        int ntreeEnd
     ) except +ProcessException nogil
 
     cdef TVector[TVector[TVector[double]]] GetFeatureImportancesMulti(
@@ -986,7 +988,9 @@ cdef extern from "catboost/libs/fstr/calc_fstr.h":
         EPreCalcShapValues mode,
         int logPeriod,
         ECalcTypeShapValues calcType,
-        EExplainableModelOutput modelOutputType
+        EExplainableModelOutput modelOutputType,
+        int ntreeStart,
+        int ntreeEnd
     ) except +ProcessException nogil
 
     cdef TVector[TVector[TVector[TVector[double]]]] CalcShapFeatureInteractionMulti(
@@ -997,7 +1001,9 @@ cdef extern from "catboost/libs/fstr/calc_fstr.h":
         int threadCount,
         EPreCalcShapValues mode,
         int logPeriod,
-        ECalcTypeShapValues calcType
+        ECalcTypeShapValues calcType,
+        int ntreeStart,
+        int ntreeEnd
     ) except +ProcessException nogil
 
     TVector[TString] GetMaybeGeneratedModelFeatureIds(
@@ -5824,7 +5830,7 @@ cdef class _CatBoost:
 
     cpdef _calc_fstr(self, type_name, _PoolBase pool, _PoolBase reference_data, int thread_count, int verbose,
                      model_output_name, shap_mode_name, interaction_indices, shap_calc_type, int sage_n_samples,
-                     int sage_batch_size, bool_t sage_detect_convergence):
+                     int sage_batch_size, bool_t sage_detect_convergence, int ntree_start=0, int ntree_end=0):
         thread_count = UpdateThreadCount(thread_count);
         cdef TVector[TString] feature_ids = GetMaybeGeneratedModelFeatureIds(
             dereference(self.__model),
@@ -5862,7 +5868,9 @@ cdef class _CatBoost:
                     shap_mode,
                     verbose,
                     calc_type,
-                    model_output
+                    model_output,
+                    ntree_start,
+                    ntree_end
                 )
             return _3d_vector_of_double_to_np_array(fstr_multi), native_feature_ids
         elif type_name == 'ShapInteractionValues':
@@ -5879,7 +5887,9 @@ cdef class _CatBoost:
                     thread_count,
                     shap_mode,
                     verbose,
-                    calc_type
+                    calc_type,
+                    ntree_start,
+                    ntree_end
                 )
             if dereference(self.__model).GetDimensionsCount() > 1:
                 return _reorder_axes_for_python_4d_shap_values(fstr_4d), native_feature_ids
@@ -5899,7 +5909,9 @@ cdef class _CatBoost:
                     model_output,
                     sage_n_samples,
                     sage_batch_size,
-                    sage_detect_convergence
+                    sage_detect_convergence,
+                    ntree_start,
+                    ntree_end
                 )
             return _2d_vector_of_double_to_np_array(fstr), native_feature_ids
 
