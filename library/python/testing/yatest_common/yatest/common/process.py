@@ -320,40 +320,95 @@ class _Execution(object):
             else:
                 runtime._register_core(os.path.basename(self.command[0]), None, None, bt_filename, pbt_filename)
 
+    def _wait_for_exit(self, timeout, fail_message):
+        # A pidfd signals exit without reaping the child, leaving rusage for wait4.
+        # poll accepts a signed 32-bit timeout in milliseconds.
+        if not self._process_progress_listener and hasattr(os, "pidfd_open") and 0 < timeout <= (2**31 - 1) // 1000:
+            try:
+                fd = os.pidfd_open(self._process.pid)
+            except OSError:
+                # Older kernels and sandbox policies may not support pidfd_open.
+                pass
+            else:
+                try:
+                    import math
+                    import select
+
+                    poller = select.poll()
+                    poller.register(fd, select.POLLIN)
+                    if self._process.returncode is not None or poller.poll(math.ceil(timeout * 1000)):
+                        return
+                    _raise_timeout(timeout, fail_message)
+                finally:
+                    os.close(fd)
+
+        wait_for(
+            lambda: not self.running,
+            timeout,
+            fail_message,
+            sleep_time=0.1,
+            on_check_condition=self._process_progress_listener,
+        )
+
     def wait(self, check_exit_code=True, timeout=None, on_timeout=None):
-        def _wait():
+        def _wait_without_reaping():
+            # A signal handler may terminate and wait for this child while we are blocked.
+            # Leave Popen's lock free and keep the exit status and rusage available for wait4.
+            if self._process.returncode is not None or not hasattr(os, "waitid") or not hasattr(os, "WNOWAIT"):
+                return False
+            try:
+                return os.waitid(os.P_PID, self._process.pid, os.WEXITED | os.WNOWAIT) is not None
+            except OSError as exc:
+                if exc.errno not in (errno.ENOSYS, errno.EINVAL, errno.EPERM, errno.EACCES):
+                    raise
+                return False
+
+        def _wait4():
+            if self._process.returncode is not None:
+                return None
+            if hasattr(subprocess, "_eintr_retry_call"):
+                _, status, rusage = subprocess._eintr_retry_call(os.wait4, self._process.pid, 0)
+            else:
+                # PEP 475
+                _, status, rusage = os.wait4(self._process.pid, 0)
+            self._process._handle_exitstatus(status)
+            return rusage
+
+        def _wait(child_exited=False):
             finished = None
             interrupted = False
             try:
                 if hasattr(os, "wait4"):
                     try:
-                        if hasattr(subprocess, "_eintr_retry_call"):
-                            pid, sts, rusage = subprocess._eintr_retry_call(os.wait4, self._process.pid, 0)
+                        # Serialize reaping and publishing the status with Popen.poll() only after exit.
+                        waitpid_lock = getattr(self._process, "_waitpid_lock", None)
+                        if waitpid_lock is not None and (child_exited or _wait_without_reaping()):
+                            with waitpid_lock:
+                                rusage = _wait4()
                         else:
-                            # PEP 475
-                            pid, sts, rusage = os.wait4(self._process.pid, 0)
-                        finished = time.time()
-                        self._process._handle_exitstatus(sts)
-                        for field in [
-                            "ru_idrss",
-                            "ru_inblock",
-                            "ru_isrss",
-                            "ru_ixrss",
-                            "ru_majflt",
-                            "ru_maxrss",
-                            "ru_minflt",
-                            "ru_msgrcv",
-                            "ru_msgsnd",
-                            "ru_nivcsw",
-                            "ru_nsignals",
-                            "ru_nswap",
-                            "ru_nvcsw",
-                            "ru_oublock",
-                            "ru_stime",
-                            "ru_utime",
-                        ]:
-                            if hasattr(rusage, field):
-                                self._metrics[field.replace("ru_", "")] = getattr(rusage, field)
+                            rusage = _wait4()
+                        if rusage is not None:
+                            finished = time.time()
+                            for field in [
+                                "ru_idrss",
+                                "ru_inblock",
+                                "ru_isrss",
+                                "ru_ixrss",
+                                "ru_majflt",
+                                "ru_maxrss",
+                                "ru_minflt",
+                                "ru_msgrcv",
+                                "ru_msgsnd",
+                                "ru_nivcsw",
+                                "ru_nsignals",
+                                "ru_nswap",
+                                "ru_nvcsw",
+                                "ru_oublock",
+                                "ru_stime",
+                                "ru_utime",
+                            ]:
+                                if hasattr(rusage, field):
+                                    self._metrics[field.replace("ru_", "")] = getattr(rusage, field)
                     except OSError as exc:
                         if exc.errno == errno.ECHILD:
                             yatest_logger.debug(
@@ -374,19 +429,9 @@ class _Execution(object):
 
         try:
             if timeout:
-
-                def process_is_finished():
-                    return not self.running
-
                 fail_message = "Command '%s' stopped by %d seconds timeout" % (self._command, timeout)
                 try:
-                    wait_for(
-                        process_is_finished,
-                        timeout,
-                        fail_message,
-                        sleep_time=0.1,
-                        on_check_condition=self._process_progress_listener,
-                    )
+                    self._wait_for_exit(timeout, fail_message)
                 except TimeoutError as e:
                     if on_timeout:
                         yatest_logger.debug("Calling user specified on_timeout function")
@@ -396,7 +441,7 @@ class _Execution(object):
                             yatest_logger.exception("Exception while calling on_timeout")
                     raise ExecutionTimeoutError(self, str(e))
             # Wait should be always called here, it finalizes internal states of its process and sets up return code
-            _wait()
+            _wait(child_exited=bool(timeout))
         except BaseException as e:
             _kill_process_tree(self._process.pid)
             _wait()
@@ -760,6 +805,10 @@ def wait_for(check_function, timeout, fail_message="", sleep_time=1.0, on_check_
             return res
         time.sleep(sleep_time)
 
+    _raise_timeout(timeout, fail_message)
+
+
+def _raise_timeout(timeout, fail_message):
     message = "{} second(s) wait timeout has expired".format(timeout)
     if fail_message:
         message += ": {}".format(fail_message)
