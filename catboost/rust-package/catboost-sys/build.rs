@@ -43,11 +43,18 @@ fn main() {
         panic!("Building with build_native.py failed");
     }
 
-    let bindings = bindgen::Builder::default()
+    let mut builder = bindgen::Builder::default()
         .header("wrapper.h")
         .clang_arg(format!("-I{}", cb_model_interface_root.display()))
         .size_t_is_usize(true)
-        .rustfmt_bindings(true)
+        .rustfmt_bindings(true);
+
+    #[cfg(feature = "static-link")]
+    {
+        builder = builder.clang_arg("-DCATBOOST_API_STATIC_LIB");
+    }
+
+    let bindings = builder
         .generate()
         .expect("Unable to generate bindings.");
 
@@ -58,8 +65,14 @@ fn main() {
     #[cfg(feature = "static-link")]
     {
         println!("cargo:rustc-link-search={}", out_dir.join("catboost/libs/model_interface/static").display());
-        println!("cargo:rustc-link-lib=static=catboostmodel_static");
-        println!("cargo:rustc-link-lib=static=catboostmodel_static.global");
+        println!("cargo:rustc-link-lib=static:+whole-archive,-bundle=catboostmodel_static.global");
+        println!("cargo:rustc-link-lib=static:-bundle=catboostmodel_static");
+
+        let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+        if target_os == "linux" {
+            println!("cargo:rustc-link-lib=dylib=pthread");
+            println!("cargo:rustc-link-lib=dylib=dl");
+        }
     }
 
     #[cfg(not(feature = "static-link"))]
