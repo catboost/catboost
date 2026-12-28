@@ -8,6 +8,8 @@ It's better to start CatBoost exploring from this basic tutorials.
 
 * [Python Tutorial](python_tutorial.ipynb)
     * This tutorial shows some base cases of using CatBoost, such as model training, cross-validation and predicting, as well as some useful features like early stopping,  snapshot support, feature importances and parameters tuning.
+* [Regression for beginners: daily bike rentals](regression/bike_rentals.ipynb)
+    * Train a CPU regressor with categorical and numerical features, then compare its predictions with a simple baseline on later dates.
 * [Python Tutorial with task](python_tutorial_with_tasks.ipynb)
     * There are 17 questions in this tutorial. Try answering all of them, this will help you to learn how to use the library.
 
