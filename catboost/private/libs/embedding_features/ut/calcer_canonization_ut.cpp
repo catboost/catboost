@@ -57,6 +57,26 @@ Y_UNIT_TEST_SUITE(TestCalcerCanonization) {
         }
     }
 
+    Y_UNIT_TEST(TestLDAContinuousTargets) {
+        TLinearDACalcer lda(3, false, 0, 1);
+        TLinearDACalcerVisitor visitor;
+        auto first = TEmbeddingsArray::CreateOwning(TVector<float>{0.8f, 0.3f, 0.1f});
+        auto second = TEmbeddingsArray::CreateOwning(TVector<float>{0.0f, 0.2f, 0.8f});
+        auto probe = TEmbeddingsArray::CreateOwning(TVector<float>{0.9f, 0.0f, 0.12f});
+        TVector<float> projection(1);
+
+        lda.Compute(probe, TOutputFloatIterator(projection.begin(), projection.size()));
+        UNIT_ASSERT_VALUES_EQUAL(projection[0], 0.0f);
+
+        visitor.Update(0.0f, first, &lda);
+        lda.Compute(probe, TOutputFloatIterator(projection.begin(), projection.size()));
+        UNIT_ASSERT_VALUES_EQUAL(projection[0], probe[2]);
+
+        visitor.Update(0.1f, second, &lda);
+        lda.Compute(probe, TOutputFloatIterator(projection.begin(), projection.size()));
+        UNIT_ASSERT_VALUES_EQUAL(projection[0], probe[2]);
+    }
+
     Y_UNIT_TEST(TestLDACanonization) {
         const ui32 numSamples = 50000;
 

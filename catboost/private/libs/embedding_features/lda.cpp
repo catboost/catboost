@@ -164,7 +164,15 @@ namespace NCB {
                                         TEmbeddingFeatureCalcer* featureCalcer) {
         auto lda = dynamic_cast<TLinearDACalcer*>(featureCalcer);
         Y_ASSERT(lda);
-        lda->ClassesDist[lda->IsClassification ? (size_t)target : 0].AddVector(embed);
+        if (!lda->IsClassification) {
+            // Online features must stay zero until the first observation.
+            if (lda->Size == 0) {
+                Flush(featureCalcer);
+            }
+            ++lda->Size;
+            return;
+        }
+        lda->ClassesDist[static_cast<size_t>(target)].AddVector(embed);
         ++lda->Size;
         if (2 * LastFlush <= lda->Size) {
             Flush(featureCalcer);
@@ -191,13 +199,12 @@ namespace NCB {
                                    return x + weight * y;
                                });
             }
-        } else {
-            lda->BetweenMatrix = lda->ClassesDist[0].ScatterMatrix;
+            for (ui32 idx = 0; idx < lda->BetweenMatrix.size(); idx += dim + 1) {
+                lda->BetweenMatrix[idx] += lda->RegParam;
+            }
         }
-        for (ui32 idx = 0; idx < lda->BetweenMatrix.size(); idx+= dim + 1) {
-            lda->BetweenMatrix[idx] += lda->RegParam;
-        }
-        if (lda->IsClassification && observedClasses < 2) {
+        if (observedClasses < 2) {
+            // Regression and ranking have no class separation either.
             // Between-class scatter is zero. Use the last columns of the identity
             // instead of letting roundoff in the scatter matrix choose the basis.
             lda->ProjectionMatrix.assign(lda->ProjectionMatrix.size(), 0.0f);
