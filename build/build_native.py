@@ -195,6 +195,16 @@ def lipo(opts : Opts, cmd_runner: CmdRunner):
             for platform_subdir in ['darwin-x86_64', 'darwin-arm64']:
                 cmd += [os.path.join(opts.build_root_dir, platform_subdir, target_binary_sub_path)]
             cmd_runner.run(cmd)
+            # The merged binary has to be re-signed. It is currently not
+            # properly signed: the arm64 slice only has the linker's
+            # placeholder ad-hoc signature (CS_LINKER_SIGNED) and the x86_64
+            # slice is not signed at all, so `codesign --verify` on the whole
+            # artifact fails, and on some macOS configurations (Apple Silicon)
+            # loading it into a process is rejected with
+            # "library load disallowed by system policy". Ad-hoc signature
+            # applied here is sufficient and machine-independent; this is what
+            # other jar-distributed native libraries (e.g. sqlite-jdbc) ship.
+            cmd_runner.run(['codesign', '--force', '--sign', '-', dst_path])
 
 def build_macos_universal_binaries(
     opts: Opts,
