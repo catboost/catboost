@@ -4587,7 +4587,17 @@ cdef class _PoolBase:
                 forceUnitAutoPairWeights=False
             )
         self.__data_holders = None # free previously used resources
-        self.target_type = str
+        raw_target_type = self.__pool.Get()[0].RawTargetData.GetTargetType()
+        if raw_target_type == ERawTargetType_Boolean:
+            self.target_type = bool
+        elif raw_target_type == ERawTargetType_Integer:
+            self.target_type = int
+        elif raw_target_type == ERawTargetType_Float:
+            self.target_type = float
+        elif raw_target_type == ERawTargetType_String:
+            self.target_type = str
+        else:
+            self.target_type = None
 
 
     cdef _init_features_order_layout_pool(
