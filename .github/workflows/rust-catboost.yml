@@ -1,0 +1,159 @@
+name: Rust CatBoost
+on:
+  pull_request:
+    paths: &paths
+      - 'catboost/rust-package/**'
+      - 'catboost/libs/model_interface/**'
+      - 'build/build_native.py'
+      - 'build/toolchains/**'
+      - 'cmake/conan-profiles/**'
+      - '.github/workflows/rust-catboost.yml'
+  push:
+    paths: *paths
+  workflow_dispatch:
+    inputs:
+      source_builds:
+        description: Compile native and cross targets from source
+        type: boolean
+        default: true
+      release:
+        description: Stable CatBoost tag or latest
+        default: latest
+        type: string
+
+permissions:
+  contents: read
+concurrency:
+  group: rust-catboost-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+    working-directory: catboost/rust-package/catboost-sys
+
+jobs:
+  configuration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Offline configuration and release tests
+        run: |
+          rustfmt --edition 2018 --check build.rs tests/config.rs
+          rustc --edition 2018 --test tests/config.rs -o "$RUNNER_TEMP/config-tests"
+          "$RUNNER_TEMP/config-tests"
+          python3 -m unittest discover -s tests -v
+      - name: Check the real native builder's ARM64 plan
+        run: |
+          python3 ../../../build/build_native.py --dry-run --build-root-dir "$RUNNER_TEMP/arm" --targets=catboostmodel_static --target-platform=linux-aarch64 2>&1 | tee "$RUNNER_TEMP/plan"
+          grep -F 'linux.aarch64.profile' "$RUNNER_TEMP/plan"
+          grep -F 'aarch64-linux-gnu.clang.toolchain' "$RUNNER_TEMP/plan"
+      - name: Reject incompatible configurations before building CatBoost
+        run: |
+          expect_failure() {
+            local message="$1"
+            shift
+            if "$@" >"$RUNNER_TEMP/error" 2>&1; then echo "Unexpected success"; exit 1; fi
+            grep -F "$message" "$RUNNER_TEMP/error" || { cat "$RUNNER_TEMP/error"; exit 1; }
+          }
+          expect_failure 'must be opposites' env CATBOOSTMODEL_STATIC=1 CATBOOSTMODEL_DYNAMIC=1 cargo check --locked
+          expect_failure 'requires dynamic linking' env CARGO_CATBOOSTMODEL_LIB_SOURCE=BINARY_RELEASE cargo check --locked --features static-link
+          expect_failure 'without gpu' env CARGO_CATBOOSTMODEL_LIB_SOURCE=BINARY_RELEASE cargo check --locked --features gpu
+          expect_failure 'absolute directory' env CARGO_CATBOOSTMODEL_LIB_SOURCE=SYSTEM CATBOOSTMODEL_LIB_DIR=relative cargo check --locked
+
+  release:
+    needs: configuration
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, windows-2025]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    env:
+      CATBOOSTMODEL_RELEASE: ${{ inputs.release || 'latest' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Prepare target and libclang
+        run: |
+          rustup default stable
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            sudo apt-get update
+            sudo apt-get install -y libclang-dev
+          elif [[ "$RUNNER_OS" == Windows ]]; then
+            echo 'LIBCLANG_PATH=C:\Program Files\LLVM\bin' >> "$GITHUB_ENV"
+          else
+            echo "LIBCLANG_PATH=$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib" >> "$GITHUB_ENV"
+          fi
+      - name: Verify release linking, feature override and model inference
+        run: |
+          export CARGO_CATBOOSTMODEL_LIB_SOURCE=BINARY_RELEASE CATBOOSTMODEL_DYNAMIC=1
+          cargo test --locked --features static-link --lib
+          cargo test --locked --manifest-path ../Cargo.toml --lib
+      - name: Reuse downloaded files in SYSTEM mode
+        run: |
+          directory=$(find "$PWD/target/debug/build" -type d -path '*/out/binary-release/v*' -print -quit)
+          test -n "$directory"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            export CATBOOSTMODEL_LIB_DIR="$(cygpath -w "$directory")" PATH="$directory:$PATH"
+          else
+            export CATBOOSTMODEL_LIB_DIR="$directory"
+            export LD_LIBRARY_PATH="$directory:${LD_LIBRARY_PATH:-}"
+            export DYLD_LIBRARY_PATH="$directory:${DYLD_LIBRARY_PATH:-}"
+          fi
+          CARGO_CATBOOSTMODEL_LIB_SOURCE=SYSTEM CATBOOSTMODEL_STATIC=0 cargo test --locked --lib --features static-link
+
+  source:
+    if: github.event_name == 'workflow_dispatch' && inputs.source_builds
+    needs: configuration
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [native-dynamic, native-static, arm64-static]
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: '2'
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install native and cross compilers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build clang libclang-dev lld gcc-aarch64-linux-gnu g++-aarch64-linux-gnu qemu-user
+          python -m pip install 'conan>=2,<3'
+          conan profile detect
+          rustup target add aarch64-unknown-linux-gnu
+      - name: Compile and run model loading tests
+        env:
+          MODE: ${{ matrix.mode }}
+          CARGO_CATBOOSTMODEL_LIB_SOURCE: BUILD
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER: qemu-aarch64 -L /usr/aarch64-linux-gnu
+          BINDGEN_EXTRA_CLANG_ARGS_aarch64_unknown_linux_gnu: --target=aarch64-linux-gnu -I/usr/aarch64-linux-gnu/include
+        run: |
+          case "$MODE" in
+            native-dynamic) cargo test --locked --release --lib ;;
+            native-static) CATBOOSTMODEL_STATIC=1 cargo test --locked --release --lib ;;
+            arm64-static)
+              cargo test --locked --release --target aarch64-unknown-linux-gnu --features static-link --lib
+              for archive in libcatboostmodel_static.a libcatboostmodel_static.global.a; do
+                file=$(find target/aarch64-unknown-linux-gnu -name "$archive" -print -quit)
+                test -n "$file"
+                readelf -h "$file" > "$RUNNER_TEMP/headers"
+                grep -Eq 'Machine:.*AArch64' "$RUNNER_TEMP/headers"
+                if grep 'Machine:' "$RUNNER_TEMP/headers" | grep -v AArch64; then exit 1; fi
+              done ;;
+          esac

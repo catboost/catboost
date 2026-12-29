@@ -130,3 +130,54 @@ Tests with GPU can be enabled by adding `gpu` to cargo's features list, for exam
 ```
 cargo test --features "gpu"
 ```
+
+### Selecting the CatBoost library
+
+An explicit environment setting overrides the additive `static-link` feature.
+Use either `CATBOOSTMODEL_STATIC=1` or `CATBOOSTMODEL_DYNAMIC=0` for static
+linkage. The inverse selects dynamic linkage. If both are set they must
+be opposites. With neither set, the feature decides.
+
+Set `CARGO_CATBOOSTMODEL_LIB_SOURCE` to one of the following values.
+
+* `BUILD` (default) compiles the checkout. For example, run
+  `CATBOOSTMODEL_STATIC=1 cargo build --release --target aarch64-unknown-linux-gnu`
+  with a configured Rust linker, target headers, Clang, CMake and Conan.
+  Linux cross builds use the matching CatBoost toolchain and Conan profile.
+  Override them with `CATBOOSTMODEL_CMAKE_TOOLCHAIN` and
+  `CATBOOSTMODEL_CONAN_PROFILE`. macOS maps arm64 and x86_64.
+  Linux to Android additionally requires `ANDROID_NDK_ROOT` or `ANDROID_NDK_HOME`.
+  A platform mapping does not provision a compiler or sysroot.
+* `SYSTEM` skips compilation and downloads. Set `CATBOOSTMODEL_LIB_DIR`
+  to an absolute directory of ABI-compatible target libraries or rely on
+  the linker's search path. Static builds require both the regular and
+  global archives. Use this mode for offline builds with local artifacts.
+* `BINARY_RELEASE` uses Python 3 to query the official CatBoost GitHub
+  release API. It supports dynamic CPU builds for GNU Linux x86_64 and
+  AArch64, macOS x86_64 and arm64, and Windows MSVC x86_64.
+  `CATBOOSTMODEL_RELEASE` defaults to `latest`. Set it to a stable tag
+  such as `v1.2.10` for a repeatable version. Use `CATBOOSTMODEL_DYNAMIC=1`
+  if a dependency enables static linking. The helper selects target assets,
+  checks SHA-256 before replacing cached files and rejects missing digests.
+  GitHub supplies both files and digests, so this checks integrity and does
+  not provide an independent signature. The API is queried when the build
+  script runs. Cargo may reuse an unchanged build. To refresh latest,
+  clean the catboost-sys package or change the tag.
+
+All modes use bindgen with this checkout's headers. Match the library to the
+API you use and provide the shared library at runtime. Downloaded files are
+under `OUT_DIR/binary-release/<tag>`.
+
+### Rust CI
+
+The Rust CatBoost workflow runs configuration and downloader tests, checks
+failure cases, and loads the example model using both release and system
+libraries. Use the manual source_builds option for native shared, native
+static and AArch64 static builds with QEMU. For offline checks run these
+commands from catboost-sys.
+
+```sh
+rustc --edition 2018 --test tests/config.rs -o /tmp/catboost-config
+/tmp/catboost-config
+python3 -m unittest discover -s tests -v
+```
