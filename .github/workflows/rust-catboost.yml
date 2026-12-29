@@ -49,8 +49,13 @@ jobs:
       - name: Check the real native builder's ARM64 plan
         run: |
           python3 ../../../build/build_native.py --dry-run --build-root-dir "$RUNNER_TEMP/arm" --targets=catboostmodel_static --target-platform=linux-aarch64 2>&1 | tee "$RUNNER_TEMP/plan"
-          grep -F 'linux.aarch64.profile' "$RUNNER_TEMP/plan"
-          grep -F 'aarch64-linux-gnu.clang.toolchain' "$RUNNER_TEMP/plan"
+          profile="$GITHUB_WORKSPACE/cmake/conan-profiles/linux.aarch64.profile"
+          grep -F -- "-pr:h=$profile" "$RUNNER_TEMP/plan"
+          grep -F 'aarch64-linux-gnu.clang.toolchain' "$RUNNER_TEMP/plan" | grep -F -- "-DCONAN_HOST_PROFILE=$profile"
+          if grep -F 'native_tools -G' "$RUNNER_TEMP/plan" | grep -F -- "-DCONAN_HOST_PROFILE=$profile"; then
+            echo "ARM64 profile leaked into the native tools build"
+            exit 1
+          fi
       - name: Reject incompatible configurations before building CatBoost
         run: |
           expect_failure() {
