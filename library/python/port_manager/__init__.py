@@ -177,19 +177,27 @@ class PortManager(object):
             return self._capture_port_no_lock(port, sock_type)
 
     def is_port_free(self, port, sock_type=socket.SOCK_STREAM):
-        sock = socket.socket(socket.AF_INET6, sock_type)
-        if os.name == 'nt' and hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-        else:
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        try:
-            sock.bind(('::', port))
-        except socket.error as e:
-            if e.errno == errno.EADDRINUSE:
-                return False
-            raise
-        finally:
-            sock.close()
+        darwin = platform.system() == 'Darwin'
+        addresses = [(socket.AF_INET6, '::')]
+        if darwin:
+            # Darwin can allow IPv4 and IPv6 wildcard binds to the same port.
+            addresses.append((socket.AF_INET, '0.0.0.0'))
+
+        for family, address in addresses:
+            sock = socket.socket(family, sock_type)
+            try:
+                if os.name == 'nt' and hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+                elif not darwin:
+                    # On Darwin a reusable wildcard socket can bind an occupied loopback port.
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                sock.bind((address, port))
+            except socket.error as e:
+                if e.errno == errno.EADDRINUSE:
+                    return False
+                raise
+            finally:
+                sock.close()
         return True
 
     def _capture_port_no_lock(self, port, sock_type):
