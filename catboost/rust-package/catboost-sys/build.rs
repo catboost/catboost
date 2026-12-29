@@ -146,6 +146,8 @@ fn main() {
     };
     let mut builder = bindgen::Builder::default()
         .header("wrapper.h")
+        // bindgen 0.59 generates null dereferences in layout tests for this unused libc type.
+        .blocklist_type("max_align_t")
         .clang_arg(format!("-I{}", headers.display()))
         .size_t_is_usize(true)
         .rustfmt_bindings(true);
