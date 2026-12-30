@@ -14,10 +14,6 @@
 #include <type_traits>
 #include <utility>
 
-#if defined(_MSC_VER) && !defined(__clang__)
-    #include <intrin.h>
-#endif
-
 namespace NThreading {
     ////////////////////////////////////////////////////////////////////////////////
     // Platform helpers
@@ -127,143 +123,13 @@ namespace NThreading {
 
         using TChunkPool = std::conditional_t<MaxSpareChunks == 1, TSingleChunkPool, TChunkRingPool<MaxSpareChunks>>;
 
-        // std::atomic_ref, or a minimal fallback for toolchains whose STL
-        // lacks it (e.g. CUDA builds with old libc++)
-#if defined(__cpp_lib_atomic_ref) && __cpp_lib_atomic_ref >= 201806L
-        template <typename TT>
-        using TAtomicRef = std::atomic_ref<TT>;
-#else
-        template <typename TT>
-        class TAtomicRef {
-            static_assert(std::is_trivially_copyable<TT>::value, "TAtomicRef requires a trivially copyable type");
-            static_assert(std::atomic<TT>::is_always_lock_free, "TAtomicRef requires a lock-free std::atomic<TT>");
-            static_assert(
-                !std::is_const<TT>::value && !std::is_volatile<TT>::value,
-                "TAtomicRef cannot be used with cv-qualified types");
-            static_assert(alignof(TT) == sizeof(TT), "TT must have natural alignment");
-            static_assert(
-                (sizeof(TT) == 1) || (sizeof(TT) == 2) || (sizeof(TT) == 4) || (sizeof(TT) == 8),
-                "sizeof(TT) different from 1, 2, 4 or 8 is not supported");
-    #if !defined(_MSC_VER) || defined(__clang__)
-            static_assert(static_cast<int>(std::memory_order_release) == __ATOMIC_RELEASE);
-            static_assert(static_cast<int>(std::memory_order_acquire) == __ATOMIC_ACQUIRE);
-            static_assert(static_cast<int>(std::memory_order_relaxed) == __ATOMIC_RELAXED);
-    #endif
-
-        public:
-            explicit TAtomicRef(TT& obj) noexcept
-                : Obj_(&obj)
-            {
-                Y_ASSERT(reinterpret_cast<uintptr_t>(Obj_) % alignof(TT) == 0);
-            }
-
-            TT load(std::memory_order order) const noexcept {
-    #if defined(_MSC_VER) && !defined(__clang__)
-                Y_ABORT_IF(
-                    order == std::memory_order_acq_rel || order == std::memory_order_release,
-                    "load: Invalid memory order");
-
-                if (order == std::memory_order_seq_cst) {
-                    if constexpr (sizeof(TT) == 1) {
-                        return (TT)_InterlockedCompareExchange8((volatile char*)Obj_, 0, 0);
-                    } else if constexpr (sizeof(TT) == 2) {
-                        return (TT)_InterlockedCompareExchange16((volatile short*)Obj_, 0, 0);
-                    } else if constexpr (sizeof(TT) == 4) {
-                        return (TT)_InterlockedCompareExchange((volatile long*)Obj_, 0, 0);
-                    } else if constexpr (sizeof(TT) == 8) {
-                        return (TT)_InterlockedCompareExchange64((volatile __int64*)Obj_, 0, 0);
-                    }
-                }
-
-        #if defined(_M_ARM64)
-                if (order == std::memory_order_relaxed) {
-                    // Plain load is atomic if aligned and size ≤ 8
-                    return *(volatile TT*)Obj_;
-                } else if (order == std::memory_order_acquire || order == std::memory_order_consume) {
-                    if constexpr (sizeof(TT) == 1) {
-                        return (TT)_InterlockedCompareExchange8_acq((volatile char*)Obj_, 0, 0);
-                    } else if constexpr (sizeof(TT) == 2) {
-                        return (TT)_InterlockedCompareExchange16_acq((volatile short*)Obj_, 0, 0);
-                    } else if constexpr (sizeof(TT) == 4) {
-                        return (TT)_InterlockedCompareExchange_acq((volatile long*)Obj_, 0, 0);
-                    } else if constexpr (sizeof(TT) == 8) {
-                        return (TT)_InterlockedCompareExchange64_acq((volatile __int64*)Obj_, 0, 0);
-                    }
-                }
-                Y_UNREACHABLE();
-        #else // x86_64
-                std::atomic_signal_fence(std::memory_order_seq_cst);
-                TT val = *(volatile TT*)Obj_;
-                std::atomic_signal_fence(std::memory_order_seq_cst);
-                return val;
-        #endif
-
-    #else
-                return __atomic_load_n(Obj_, static_cast<int>(order));
-    #endif
-            }
-
-            void store(TT desired, std::memory_order order) noexcept {
-    #if defined(_MSC_VER) && !defined(__clang__)
-                Y_ABORT_IF(
-                    order == std::memory_order_acq_rel || order == std::memory_order_consume || order == std::memory_order_acquire,
-                    "store: Invalid memory order");
-
-                if (order == std::memory_order_seq_cst) {
-                    if constexpr (sizeof(TT) == 1) {
-                        _InterlockedExchange8((char volatile*)Obj_, (char)desired);
-                    } else if constexpr (sizeof(TT) == 2) {
-                        _InterlockedExchange16((short volatile*)Obj_, (short)desired);
-                    } else if constexpr (sizeof(TT) == 4) {
-                        _InterlockedExchange((long volatile*)Obj_, (long)desired);
-                    } else if constexpr (sizeof(TT) == 8) {
-                        _InterlockedExchange64((__int64 volatile*)Obj_, (__int64)desired);
-                    }
-                    return;
-                }
-
-        #if defined(_M_ARM64)
-                if (order == std::memory_order_relaxed) {
-                    *(volatile TT*)Obj_ = desired;
-                } else if (order == std::memory_order_release) {
-                    if constexpr (sizeof(TT) == 1) {
-                        _InterlockedExchange8_rel((char volatile*)Obj_, (char)desired);
-                    } else if constexpr (sizeof(TT) == 2) {
-                        _InterlockedExchange16_rel((short volatile*)Obj_, (short)desired);
-                    } else if constexpr (sizeof(TT) == 4) {
-                        _InterlockedExchange_rel((long volatile*)Obj_, (long)desired);
-                    } else if constexpr (sizeof(TT) == 8) {
-                        _InterlockedExchange64_rel((__int64 volatile*)Obj_, (__int64)desired);
-                    }
-                }
-        #else // x86_64
-                std::atomic_signal_fence(std::memory_order_release);
-                *(volatile TT*)Obj_ = desired;
-                std::atomic_signal_fence(std::memory_order_release);
-        #endif
-
-    #else
-                __atomic_store_n(Obj_, desired, static_cast<int>(order));
-    #endif
-            }
-
-        private:
-            TT* Obj_;
-        };
-#endif
-
         struct TChunkHeader {
-            // Incremented by the producer (release) after writing an entry, read by
-            // the consumer (acquire) — publishes the entry data written so far.
-            // Plain field on purpose: only the producer ever writes it, and the
-            // producer also reads it back (see PrepareWrite/CompleteWrite) — this
-            // lets the compiler keep the write position in a register. All
-            // cross-thread accesses go through std::atomic_ref.
-            size_t Count = 0;
+            // Published with release after construction, read with acquire by the consumer.
+            std::atomic<size_t> Count{0};
             // Set by the producer (release) when the chunk is exhausted, read by the
             // consumer (acquire) — publishes the next chunk and makes it safe for the
             // consumer to delete the exhausted one.
-            TChunk* Next = nullptr;
+            std::atomic<TChunk*> Next{nullptr};
         };
 
         struct TChunk: public TChunkHeader {
@@ -284,7 +150,7 @@ namespace NThreading {
             // unconditionally: for trivially destructible T the destructor
             // calls are no-ops and the whole loop is optimized away.
             void DestroyRangeFrom(size_t start) {
-                const size_t end = this->Count;
+                const size_t end = this->Count.load(std::memory_order_relaxed);
                 Y_ASSERT(start <= end);
                 T* const endPtr = GetPtr(end);
 
@@ -305,6 +171,8 @@ namespace NThreading {
         struct TReaderState {
             TChunk* Chunk = nullptr;
             size_t Count = 0;
+            // Entries below this limit were already acquired from the producer.
+            size_t Published = 0;
         };
 
         // Keep the shared pool off the reader's hot cache line. Instantiate
@@ -320,8 +188,8 @@ namespace NThreading {
         TChunk* AcquireChunk() {
             if constexpr (MaxSpareChunks > 0) {
                 if (TChunk* chunk = Reader.Pool.TryAcquire(); chunk != nullptr) {
-                    chunk->Count = 0;
-                    chunk->Next = nullptr;
+                    chunk->Count.store(0, std::memory_order_relaxed);
+                    chunk->Next.store(nullptr, std::memory_order_relaxed);
                     return chunk;
                 }
             }
@@ -350,10 +218,9 @@ namespace NThreading {
 
         template <typename TT>
         void Enqueue(TT&& value) {
-            T* ptr = PrepareWrite();
-            Y_ASSERT(ptr);
-            new (ptr) T(std::forward<TT>(value));
-            CompleteWrite();
+            const auto slot = PrepareWrite();
+            new (slot.GetPtr()) T(std::forward<TT>(value));
+            slot.Publish();
         }
 
         bool Dequeue(T& value) {
@@ -371,59 +238,56 @@ namespace NThreading {
         }
 
     protected:
-        T* PrepareWrite() {
-            Y_ASSERT(Writer.Chunk);
+        struct TWriteSlot {
+            TChunk* Chunk;
+            size_t Index;
 
-            // Only the producer touches Count of the current chunk, so this
-            // load cannot be stale. Keeping it a plain read lets the compiler
-            // forward the store from CompleteWrite() into it and keep the
-            // write position in a register instead of memory (an atomic load
-            // here makes clang merge load+store in CompleteWrite() into a
-            // memory RMW and spills the write position to the stack).
-            if (Writer.Chunk->Count == TChunk::MaxCount) [[unlikely]] {
+            T* GetPtr() const {
+                return Chunk->GetPtr(Index);
+            }
+
+            void Publish() const {
+                Chunk->Count.store(Index + 1, std::memory_order_release);
+            }
+        };
+
+        TWriteSlot PrepareWrite() {
+            TChunk* chunk = Writer.Chunk;
+            Y_ASSERT(chunk);
+            // Only the producer updates Count. Load it once and carry the index
+            // through construction so publishing needs only a release store.
+            const size_t index = chunk->Count.load(std::memory_order_relaxed);
+            if (index == TChunk::MaxCount) [[unlikely]] {
                 TChunk* const next = AcquireChunk();
                 // Release-publishes the new chunk to the consumer
-                TAtomicRef<TChunk*>{Writer.Chunk->Next}.store(next, std::memory_order_release);
+                chunk->Next.store(next, std::memory_order_release);
                 Writer.Chunk = next;
+                return {next, 0};
             }
-            return Writer.Chunk->GetPtr(Writer.Chunk->Count);
-        }
-
-        void CompleteWrite() {
-            // Release-publishes the entry written by the preceding PrepareWrite().
-            // A store suffices: Count of the current chunk is only ever written
-            // by the (single) producer, so an atomic RMW (fetch_add) is not
-            // needed — and would cost ~5x throughput (lock xadd on x86).
-            // Note: a *relaxed* fetch_add would also be formally insufficient,
-            // as it does not publish the entry data to the consumer.
-            TChunk* chunk = Writer.Chunk;
-            TAtomicRef<size_t> count{chunk->Count};
-            count.store(chunk->Count + 1, std::memory_order_release);
+            return {chunk, index};
         }
 
         T* PrepareRead() {
             TChunk* chunk = Reader.Chunk;
             Y_ASSERT(chunk);
 
-            const size_t writerCount = TAtomicRef<size_t>{chunk->Count}.load(std::memory_order_acquire);
-            if (Reader.Count != writerCount) {
-                return chunk->GetPtr(Reader.Count);
-            }
-
-            if (writerCount == TChunk::MaxCount) {
-                if (TChunk* next = TAtomicRef<TChunk*>{chunk->Next}.load(std::memory_order_acquire); next) {
+            if (Reader.Count == Reader.Published) {
+                if (Reader.Count == TChunk::MaxCount) [[unlikely]] {
+                    TChunk* next = chunk->Next.load(std::memory_order_acquire);
+                    if (!next) {
+                        return nullptr;
+                    }
                     ReleaseChunk(chunk);
                     Reader.Chunk = next;
                     Reader.Count = 0;
-                    // The next chunk may already contain published entries. It
-                    // cannot be exhausted itself: the reader has consumed
-                    // nothing from it yet.
-                    if (TAtomicRef<size_t>{next->Count}.load(std::memory_order_acquire) != 0) {
-                        return next->GetPtr(0);
-                    }
+                    chunk = next;
+                }
+                Reader.Published = chunk->Count.load(std::memory_order_acquire);
+                if (Reader.Count == Reader.Published) {
+                    return nullptr;
                 }
             }
-            return nullptr;
+            return chunk->GetPtr(Reader.Count);
         }
 
         void CompleteRead() {
@@ -437,7 +301,7 @@ namespace NThreading {
             while (chunk) {
                 chunk->DestroyRangeFrom(start);
                 start = 0;
-                TChunk* next = chunk->Next;
+                TChunk* next = chunk->Next.load(std::memory_order_relaxed);
                 delete chunk;
                 chunk = next;
             }
@@ -461,7 +325,6 @@ namespace NThreading {
             TPadded<TSpinLock> WriteLock;
 
             using TPartition::PrepareWrite;
-            using TPartition::CompleteWrite;
 
             using TPartition::PrepareRead;
             using TPartition::CompleteRead;
@@ -522,11 +385,11 @@ namespace NThreading {
                 if (!guard) {
                     continue;
                 }
-                TEntry* entry = queue.PrepareWrite();
-                Y_ASSERT(entry);
+                const auto slot = queue.PrepareWrite();
+                TEntry* entry = slot.GetPtr();
                 new (&entry->Value) T(std::forward<TT>(value));
                 entry->Tag = tag;
-                queue.CompleteWrite();
+                slot.Publish();
                 return true;
             }
             return false;
