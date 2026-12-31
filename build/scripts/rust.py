@@ -73,6 +73,11 @@ def toolchain_environment(args, work):
     for value in args.env:
         key, value = value.split("=", 1)
         env[key] = value
+    if args.target_sdk:
+        # cc-rs can omit -isysroot for macOS when using a non-Xcode Clang.
+        env["SDKROOT"] = str(args.target_sdk.resolve())
+        for key in ("CFLAGS", "CXXFLAGS"):
+            env[key] += " " + shlex.quote("--sysroot=" + env["SDKROOT"])
     return config, env
 
 
@@ -373,6 +378,7 @@ def main():
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--mode", choices=("host", "target"), required=True)
     parser.add_argument("--target", required=True)
+    parser.add_argument("--target-sdk", type=Path)
     parser.add_argument("--name", required=True)
     parser.add_argument("--version", required=True)
     parser.add_argument("--opt-level", required=True)
