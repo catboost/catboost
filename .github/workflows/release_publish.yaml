@@ -276,7 +276,9 @@ jobs:
       - name: Set up Maven Central Repository
         uses: actions/setup-java@v6
         with:
-          java-version: '8'
+          java-version: |
+            17
+            8
           distribution: 'temurin'
           cache: 'maven'
           cache-dependency-path: |
