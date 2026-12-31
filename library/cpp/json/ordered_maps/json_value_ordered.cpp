@@ -385,7 +385,7 @@ namespace NJson::NOrderedJson {
         return Singleton<TDefaultsHolder>()->Value;
     }
 
-    const TJsonValue& TJsonValue::operator[](const TStringBuf& key) const noexcept {
+    const TJsonValue& TJsonValue::operator[](TStringBuf key) const noexcept {
         const TJsonValue* ret = nullptr;
         if (GetValuePointer(key, &ret)) {
             return *ret;

@@ -8,6 +8,7 @@
 
 #include <array>
 #include <memory>
+#include <new>
 #include <thread>
 
 namespace NThreading {
@@ -90,6 +91,26 @@ Y_UNIT_TEST(ShouldKeepOverAlignedEntriesAligned) {
     }
 
     UNIT_ASSERT(queue.IsEmpty());
+}
+
+Y_UNIT_TEST(ShouldWaitForPublicationAfterChunkHandoff) {
+    struct TQueue: TOneOneQueue<TOverAligned, 128, 1> {
+        using TOneOneQueue<TOverAligned, 128, 1>::PrepareWrite;
+    } queue;
+
+    // One slot per chunk. The reader can follow Next before the producer
+    // publishes the first item, including when a chunk is reused.
+    for (size_t i = 0; i < 10; ++i) {
+        const auto slot = queue.PrepareWrite();
+        new (slot.GetPtr()) TOverAligned{i};
+        UNIT_ASSERT(queue.IsEmpty());
+        slot.Publish();
+
+        TOverAligned item;
+        UNIT_ASSERT(queue.Dequeue(item));
+        UNIT_ASSERT_EQUAL(item.Value, i);
+        UNIT_ASSERT(queue.IsEmpty());
+    }
 }
 
 Y_UNIT_TEST(ShouldDestroyQueueWithWrappedPool) {

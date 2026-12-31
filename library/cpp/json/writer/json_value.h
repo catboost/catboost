@@ -131,7 +131,7 @@ namespace NJson {
         TJsonValue& operator[](size_t idx) Y_LIFETIME_BOUND;
         TJsonValue& operator[](const TStringBuf& key) Y_LIFETIME_BOUND;
         const TJsonValue& operator[](size_t idx) const noexcept Y_LIFETIME_BOUND;
-        const TJsonValue& operator[](const TStringBuf& key) const noexcept Y_LIFETIME_BOUND;
+        const TJsonValue& operator[](TStringBuf key) const noexcept Y_LIFETIME_BOUND;
 
         bool GetBoolean() const;
         long long GetInteger() const;
