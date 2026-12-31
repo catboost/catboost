@@ -81,6 +81,7 @@ class PortManager(object):
             result_port = self.get_tcp_port()
             if not self.is_port_free(result_port, socket.SOCK_DGRAM):
                 self.release_port(result_port)
+                continue
             # Don't try to _capture_port(), it's already captured in the get_tcp_port()
             return result_port
         raise Exception('Failed to find port')
