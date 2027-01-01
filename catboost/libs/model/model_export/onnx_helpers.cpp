@@ -806,7 +806,7 @@ void NCB::NOnnx::ConvertTreeToOnnxGraph(
         && (classLabelsInt64[0] != 0 || classLabelsInt64[1] != 1);
     const bool explicitBinaryOutputs = trees.GetDimensionsCount() == 1 && hasClassLabels
         && (mapIntegerLabels || model.GetBinClassProbabilityThreshold() != DEFAULT_BINCLASS_PROBABILITY_THRESHOLD);
-    const bool isClassifierModel = hasClassLabels && !explicitBinaryOutputs;
+    const bool isClassifierModel = !explicitBinaryOutputs && (hasClassLabels || trees.GetDimensionsCount() > 1);
     if (isClassifierModel) {
         treesNode->set_op_type("TreeEnsembleClassifier");
 
