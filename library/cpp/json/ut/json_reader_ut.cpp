@@ -88,6 +88,52 @@ void GenerateDeepJsonDict(TStringStream& stream, ui64 depth) {
 }
 
 Y_UNIT_TEST_SUITE(TJsonReaderTest) {
+    Y_UNIT_TEST(StringAndStreamCallbacks) {
+        struct TCallbacks: TJsonCallbacks {
+            size_t Offset = 0;
+            TString Error;
+            TString Text;
+            bool Ended = false;
+
+            bool OnString(const TStringBuf& text) override {
+                Text = text;
+                return true;
+            }
+
+            void OnError(size_t offset, TStringBuf reason) override {
+                Offset = offset;
+                Error = reason;
+            }
+
+            bool OnEnd() override {
+                Ended = true;
+                return true;
+            }
+        };
+
+        const auto check = [](TStringBuf json, const TJsonReaderConfig& config, bool valid) {
+            TMemoryInput stream(json);
+            TCallbacks fromStream, fromString;
+            UNIT_ASSERT_VALUES_EQUAL(ReadJson(&stream, &config, &fromStream), valid);
+            UNIT_ASSERT_VALUES_EQUAL(ReadJson(json, &config, &fromString), valid);
+            UNIT_ASSERT_VALUES_EQUAL(fromString.Ended, valid);
+            UNIT_ASSERT_VALUES_EQUAL(fromString.Text, fromStream.Text);
+            UNIT_ASSERT_VALUES_EQUAL(fromString.Offset, fromStream.Offset);
+            UNIT_ASSERT_VALUES_EQUAL(fromString.Error, fromStream.Error);
+        };
+        for (bool iterative : {false, true}) {
+            TJsonReaderConfig config;
+            config.UseIterativeParser = iterative;
+            config.AllowComments = true;
+            const TString text = "/*comment*/[\"" + TString(5000, 'x') + "\\u0000\"";
+            check(text + "]", config, true);
+            check(text + ",]", config, false);
+            check("\"\xff\"", config, false);
+            config.DontValidateUtf8 = true;
+            check("\"\xff\"", config, true);
+        }
+    }
+
     Y_UNIT_TEST(JsonReformatTest) {
         TString data = "{\"null value\": null, \"intkey\": 10, \"double key\": 11.11, \"string key\": \"string\", \"array\": [1,2,3,\"TString\"], \"bool key\": true}";
 

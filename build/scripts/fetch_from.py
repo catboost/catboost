@@ -188,13 +188,6 @@ def copy_stream(read, *writers, **kwargs):
             write(data)
 
 
-def md5file(fname):
-    res = hashlib.md5()
-    with open(fname, 'rb') as f:
-        copy_stream(f.read, res.update)
-    return res.hexdigest()
-
-
 def git_like_hash_with_size(filepath):
     """
     Calculate git like hash for path
@@ -237,56 +230,32 @@ def size_printer(display_name, size):
     return printer
 
 
-def fetch_url(url, unpack, resource_file_name, expected_md5=None, expected_sha1=None, tries=10, writers=None):
-    logging.info('Downloading from url %s name %s and expected md5 %s', url, resource_file_name, expected_md5)
+def fetch_url(url, resource_file_name, expected_sha1=None, writers=None):
+    logging.info('Downloading from url %s name %s', url, resource_file_name)
     tmp_file_name = uniq_string_generator()
 
     request = urllib_request.Request(url, headers={'User-Agent': make_user_agent()})
-    req = retry.retry_func(lambda: urllib_request.urlopen(request, timeout=30), tries=tries, delay=5, backoff=1.57079)
+    req = retry.retry_func(lambda: urllib_request.urlopen(request, timeout=30), tries=10, delay=5, backoff=1.57079)
     logging.debug('Headers: %s', req.headers)
     expected_file_size = int(req.headers.get('Content-Length', 0))
-    real_md5 = hashlib.md5()
     real_sha1 = hashlib.sha1()
 
     with open(tmp_file_name, 'wb') as fp:
         copy_stream(
             req.read,
             fp.write,
-            real_md5.update,
             real_sha1.update,
             size_printer(resource_file_name, expected_file_size),
             *([] if writers is None else writers)
         )
 
-    real_md5 = real_md5.hexdigest()
     real_file_size = os.path.getsize(tmp_file_name)
     real_sha1.update(b'\0')
     real_sha1.update(str(real_file_size).encode('utf-8'))
     real_sha1 = real_sha1.hexdigest()
 
-    if unpack:
-        tmp_dir = tmp_file_name + '.dir'
-        os.makedirs(tmp_dir)
-        with tarfile.open(tmp_file_name, mode="r|gz") as tar:
-            tar.extractall(tmp_dir)
-        tmp_file_name = os.path.join(tmp_dir, resource_file_name)
-        if expected_md5:
-            real_md5 = md5file(tmp_file_name)
-
     logging.info('File size %s (expected %s)', real_file_size, expected_file_size or "UNKNOWN")
-    logging.info('File md5 %s (expected %s)', real_md5, expected_md5)
     logging.info('File sha1 %s (expected %s)', real_sha1, expected_sha1)
-
-    if expected_md5 and real_md5 != expected_md5:
-        report_to_snowden({'headers': dict(req.headers.items()), 'expected_md5': expected_md5, 'real_md5': real_md5})
-
-        raise BadChecksumFetchError(
-            'Downloaded {}, but expected {} for {}'.format(
-                real_md5,
-                expected_md5,
-                url,
-            )
-        )
 
     if expected_sha1 and real_sha1 != expected_sha1:
         report_to_snowden(

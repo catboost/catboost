@@ -307,6 +307,8 @@ cdef extern from "catboost/libs/data/data_provider.h" namespace "NCB":
         void SetSubgroupIds(TConstArrayRef[TSubgroupId] subgroupIds) except +ProcessException
         void SetWeights(TConstArrayRef[float] weights) except +ProcessException
         void SetTimestamps(TConstArrayRef[ui64] timestamps) except +ProcessException
+        void SetTarget(ERawTargetType rawTargetType, TArrayRef[ITypedSequencePtr[float]] targets) except +ProcessException
+        void SetTarget(TArrayRef[TVector[TString]] targets) except +ProcessException
 
     ctypedef TDataProviderTemplate[TQuantizedObjectsDataProvider] TQuantizedDataProvider
 

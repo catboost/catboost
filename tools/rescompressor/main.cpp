@@ -2,6 +2,12 @@
 #include <util/stream/file.h>
 #include <util/folder/path.h>
 
+#if defined(_win_)
+    #include <util/charset/wide.h>
+
+    #include <cwchar>
+#endif
+
 using namespace NResource;
 
 class TAsmWriter {
@@ -88,7 +94,7 @@ static TString CompressPath(const TVector<TStringBuf>& replacements, TStringBuf 
     return Compress(in);
 }
 
-int main(int argc, char** argv) {
+static int RunRescompressor(int argc, const char* const* argv) try {
     int ind = 0;
     if (argc < 4) {
         Cerr << "usage: " << argv[ind] << "asm_output --prefix? [-? origin_resource ro_resource]+" << Endl;
@@ -161,4 +167,29 @@ int main(int argc, char** argv) {
         return 1;
     }
     return 0;
+} catch (const TFileError& error) {
+    Cerr << error.what() << Endl;
+    return 1;
 }
+
+#if defined(_win_)
+int wmain(int argc, wchar_t** argv) {
+    TVector<TString> utf8Args;
+    utf8Args.reserve(argc);
+    for (int i = 0; i < argc; ++i) {
+        utf8Args.emplace_back(WideToUTF8(argv[i], std::wcslen(argv[i])));
+    }
+
+    TVector<const char*> args;
+    args.reserve(utf8Args.size() + 1);
+    for (const auto& arg : utf8Args) {
+        args.push_back(arg.c_str());
+    }
+    args.push_back(nullptr);
+    return RunRescompressor(argc, args.data());
+}
+#else
+int main(int argc, char** argv) {
+    return RunRescompressor(argc, argv);
+}
+#endif

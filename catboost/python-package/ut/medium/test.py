@@ -230,7 +230,7 @@ sparse_matrix_types = [
     scipy.sparse.lil_matrix
 ]
 
-label_types = ['consecutive_integers', 'nonconsecutive_integers', 'string', 'float']
+CLASS_LABEL_TYPES = ['consecutive_integers', 'nonconsecutive_integers', 'string', 'float']
 
 
 model_diff_tool = binary_path("catboost/tools/model_comparator/model_comparator")
@@ -9990,8 +9990,8 @@ def test_multiclass_train_on_constant_data(task_type):
 
 @pytest.mark.parametrize(
     'label_type',
-    label_types,
-    ids=['label_type=%s' % s for s in label_types]
+    CLASS_LABEL_TYPES,
+    ids=['label_type=%s' % s for s in CLASS_LABEL_TYPES]
 )
 @pytest.mark.parametrize(
     'loss_function',
@@ -10035,8 +10035,8 @@ def test_classes_attribute_binclass(label_type, loss_function):
 
 @pytest.mark.parametrize(
     'label_type',
-    label_types,
-    ids=['label_type=%s' % s for s in label_types]
+    CLASS_LABEL_TYPES,
+    ids=['label_type=%s' % s for s in CLASS_LABEL_TYPES]
 )
 def test_classes_attribute_multiclass(label_type):
     params = {'loss_function': 'MultiClass', 'iterations': 2}
@@ -11291,6 +11291,117 @@ def test_pool_bad_timestamp_data(desc):
     dataset = Pool(features, label=labels)
     with pytest.raises(Exception):
         dataset.set_timestamp(timestamp)
+
+
+LABEL_TYPES = ['list', 'numpy.ndarray', 'pandas.DataFrame', 'pandas.Series', 'polars.DataFrame', 'polars.Series']
+LABEL_ELEMENT_TYPES = ['boolean', 'int', 'float', 'string']
+
+
+@pytest.mark.parametrize(
+    'label_type',
+    LABEL_TYPES,
+    ids=[f'label_type={t}' for t in LABEL_TYPES]
+)
+@pytest.mark.parametrize(
+    'label_element_type',
+    LABEL_ELEMENT_TYPES,
+    ids=[f'label_element_type={t}' for t in LABEL_ELEMENT_TYPES]
+)
+@pytest.mark.parametrize(
+    'label_dim',
+    [1, 3],
+    ids=[f'label_dim={n}' for n in [1, 3]]
+)
+@pytest.mark.parametrize(
+    'objects_data_type',
+    ['raw', 'quantized'],
+    ids=[f'objects_data_type={dt}' for dt in ['raw', 'quantized']]
+)
+def test_pool_set_and_get_label(label_type, label_element_type, label_dim, objects_data_type):
+    if label_type.startswith('polars.'):
+        polars = pytest.importorskip("polars")
+
+    if label_element_type == 'boolean':
+        uniq_labels = [True, False]
+    elif label_element_type == 'int':
+        uniq_labels = [-1, 0, 5, 12, 77]
+    elif label_element_type == 'float':
+        uniq_labels = [-0.13, 0.0, 0.01, -2.55, 8.23e+5]
+    elif label_element_type == 'string':
+        uniq_labels = ['Class0', 'Class1', 'Class2']
+
+    n_samples = 50
+
+    label_columns = [[random.choice(tuple(uniq_labels)) for _ in range(n_samples)] for _ in range(label_dim)]
+    labels_as_numpy_array = np.array(label_columns).T if label_dim != 1 else np.array(label_columns[0])
+    if label_type == 'list':
+        labels = (
+            [[label_columns[col][row] for col in range(label_dim)] for row in range(n_samples)]
+            if label_dim != 1
+            else label_columns[0]
+        )
+    elif label_type == 'numpy.ndarray':
+        labels = labels_as_numpy_array
+    elif label_type == 'pandas.DataFrame':
+        labels = pd.DataFrame({f'label_{i}': label for i, label in enumerate(label_columns)})
+    elif label_type == 'pandas.Series':
+        if label_dim != 1:
+            pytest.skip('pandas.Series is for 1-d labels')
+        labels = pd.Series(label_columns[0])
+    elif label_type == 'polars.DataFrame':
+        labels = polars.DataFrame({f'label_{i}': label for i, label in enumerate(label_columns)})
+    elif label_type == 'polars.Series':
+        if label_dim != 1:
+            pytest.skip('polars.Series is for 1-d labels')
+        labels = polars.Series(label_columns[0])
+
+    features_size = (n_samples, 7)
+    prng = np.random.RandomState(seed=20181219)
+    features_data = np.round(prng.normal(size=features_size), decimals=3)
+
+    def compare_labels_with_canon(labels):
+        if label_element_type == 'float':
+            assert np.allclose(labels, labels_as_numpy_array)
+        else:
+            assert np.all(labels == labels_as_numpy_array)
+
+    pool_with_init_labels = Pool(features_data, label=labels)
+    if objects_data_type == 'quantized':
+        pool_with_init_labels.quantize()
+    compare_labels_with_canon(pool_with_init_labels.get_label())
+
+    pool_with_set_labels = Pool(features_data)
+    if objects_data_type == 'quantized':
+        pool_with_set_labels.quantize()
+    pool_with_set_labels.set_label(labels)
+    compare_labels_with_canon(pool_with_set_labels.get_label())
+    assert pool_with_init_labels == pool_with_set_labels
+
+    # check init labels overwrite
+    pool_with_init_labels.set_label(labels)
+    compare_labels_with_canon(pool_with_init_labels.get_label())
+
+    # check repeated set
+    pool_with_set_labels.set_label(labels)
+    compare_labels_with_canon(pool_with_set_labels.get_label())
+    assert pool_with_init_labels == pool_with_set_labels
+
+
+@pytest.mark.parametrize(
+    'objects_data_type',
+    ['raw', 'quantized'],
+    ids=[f'objects_data_type={dt}' for dt in ['raw', 'quantized']]
+)
+def test_pool_set_and_get_label_none(objects_data_type):
+    features_size = (50, 10)
+    prng = np.random.RandomState(seed=20181219)
+    features_data = np.round(prng.normal(size=features_size), decimals=3)
+    pool = Pool(features_data)
+    if objects_data_type == 'quantized':
+        pool.quantize()
+    assert pool.get_label() is None
+    with pytest.raises(CatBoostError):
+        pool.set_label(None)
 
 
 @pytest.mark.parametrize('train_final_model', [True, False])

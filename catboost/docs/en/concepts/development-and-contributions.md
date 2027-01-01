@@ -75,6 +75,8 @@
   Tests will check `catboost` module for the `python` interpreter you run them with, so if you want to test `catboost` python package built from source [build and install it first](../installation/python-installation-method-build-from-source#installation).
 
   1. Install [pytest](https://pytest.org/), [pandas](https://pypi.org/project/pandas/), [ipywidgets](https://pypi.org/project/ipywidgets/), [scikit-learn](https://pypi.org/project/scikit-learn/) and [polars](https://pypi.org/project/polars/) packages for the python interpreter you intend to use.
+    Install [`numba`](https://numba.pydata.org/) package to test custom objectives and metrics tests with JIT compilation (for objectives and metrics on CPU it is optional, for `CUDA` code it is mandatory).
+    Installation of [`numba-cuda`](https://github.com/NVIDIA/numba-cuda) package is also encouraged for custom objectives and metrics tests on `CUDA`.
     Optionally install [onnx](https://pypi.org/project/onnx/) and [onnxruntime](https://pypi.org/project/onnxruntime/) packages for more in-depth tests for [ONNX model format support](apply-onnx-ml.md).
     Optionally install [pytest-xdist](https://pytest-xdist.readthedocs.io/en/stable/) and [pytest-randomly](https://github.com/pytest-dev/pytest-randomly) to run tests in parallel (it will be faster).
 
