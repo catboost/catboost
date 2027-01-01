@@ -283,6 +283,7 @@ class MultiTargetCustomObjective:
 cdef extern from "<future>" namespace "std":
     cdef cppclass future[T]:
         bool_t valid() noexcept
+        void wait() except +ProcessException
         void get() except +ProcessException
 
 
@@ -4627,6 +4628,7 @@ cdef class _PoolBase:
         new_data_holders = []
         callbacks = []
         cdef TVector[future[void]] futures
+        cdef size_t future_idx
 
         if isinstance(data, FeaturesData):
             new_data_holders = data
@@ -4661,10 +4663,13 @@ cdef class _PoolBase:
                 )
                 for callback in callbacks:
                     callback()
-            finally:
-                # Workers use builder_visitor and data holders. Join them before
-                # Python exception cleanup can release those objects.
-                WaitAll(futures)
+            except BaseException:
+                # Keep the visitor and data holders alive until all workers finish.
+                # Use wait() to preserve the original Python exception if a worker also failed.
+                for future_idx in xrange(futures.size()):
+                    futures[future_idx].wait()
+                raise
+            WaitAll(futures)
         elif isinstance(data, scipy.sparse.spmatrix):
             new_data_holders = _set_features_order_data_scipy_sparse_matrix(
                 data,

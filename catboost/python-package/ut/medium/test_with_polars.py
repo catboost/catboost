@@ -827,8 +827,11 @@ def test_features_categorical(data_type_spec, has_nulls, n_samples, n_features, 
             check_features_with_model_methods(X, Xdf, y, feature_names, cat_features=feature_names)
 
 
-@pytest.mark.parametrize('invalid_dtype', [pl.Float64, pl.Object])
-def test_categorical_column_error_waits_for_workers(invalid_dtype):
+@pytest.mark.parametrize('invalid_dtype, message', [
+    (pl.Float64, "column for feature 'invalid'"),
+    (pl.Object, "Invalid type for cat_feature"),
+])
+def test_categorical_column_error_waits_for_workers(invalid_dtype, message):
     # The last column fails either during dispatch or in a Python callback while
     # the preceding Arrow columns are still being processed by C++ workers.
     n_samples = 10000
@@ -837,13 +840,29 @@ def test_categorical_column_error_waits_for_workers(invalid_dtype):
         'invalid': pl.Series([0.5] * n_samples, dtype=invalid_dtype),
     })
     for _ in range(5):
-        with pytest.raises(CatBoostError, match="column for feature 'invalid'|cat_feature"):
+        with pytest.raises(CatBoostError, match=message):
             Pool(data, cat_features=data.columns, thread_count=4)
+
+    # A worker error must not hide the dispatch or callback error.
+    with_nulls = data.with_columns(pl.lit(None, dtype=pl.Int32).alias('cat_0'))
+    with pytest.raises(CatBoostError, match=message):
+        Pool(with_nulls, cat_features=data.columns, thread_count=4)
 
     valid_data = data.drop('invalid')
     actual = Pool(valid_data, cat_features=valid_data.columns, thread_count=4)
     expected = Pool(valid_data.rows(), cat_features=valid_data.columns, feature_names=valid_data.columns)
     assert _have_equal_features(actual, expected, ignore_cat_features_hash_to_string=True)
+
+
+def test_polars_worker_error_preserves_keyboard_interrupt():
+    class InterruptedDataFrame(pl.DataFrame):
+        def iter_columns(self):
+            yield from super().iter_columns()
+            raise KeyboardInterrupt
+
+    data = InterruptedDataFrame({'cat': pl.Series([1, None], dtype=pl.Int32)})
+    with pytest.raises(KeyboardInterrupt):
+        Pool(data, cat_features=['cat'], thread_count=2)
 
 
 @pytest.mark.parametrize('feature_type,data_type', [
