@@ -5227,6 +5227,25 @@ def test_shap_feature_multiclass_probability(task_type):
             assert abs(sum(shap_values[doc_idx][class_idx]) - predictions[doc_idx][class_idx]) < 1e-6
 
 
+@pytest.mark.parametrize('reference_rows', [[0], [0, 1]])
+def test_shap_multiclass_probability_with_constant_logit(reference_rows):
+    # GPU MultiClass represents one class by a constant zero logit. Its softmax
+    # probability still changes with the other classes, even on a one-split tree.
+    pool = Pool([[0], [1], [0], [1], [0], [1]], label=[0, 1, 0, 1, 2, 2])
+    model = CatBoostClassifier(iterations=1, depth=1, loss_function='MultiClass',
+                               thread_count=1, verbose=False).fit(pool)
+    model.set_leaf_values(np.array([1., -2., 0., -1., 3., 0.]))
+    reference = pool.slice(reference_rows)
+    expected = model.predict_proba(pool)
+    assert expected[0, 2] != expected[1, 2]
+    values = model.get_feature_importance(
+        type=EFstrType.ShapValues, data=pool, reference_data=reference, model_output='Probability'
+    )
+    baseline = expected[reference_rows].mean(axis=0)
+    np.testing.assert_allclose(values[:, :, -1], np.broadcast_to(baseline, expected.shape), atol=1e-12)
+    np.testing.assert_allclose(values[:, :, 0], expected - baseline, atol=1e-12)
+
+
 def test_shap_feature_log_loss(task_type):
     def log_loss(yt, yp):
         return (-(yt * np.log(yp) + (1 - yt) * np.log(1 - yp)))
