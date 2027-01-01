@@ -6289,7 +6289,7 @@ TMetricHolder TMultiCrossEntropyMetric::EvalSingleThread(
         }
     }
     error.Stats[0] = -sumDimErrors / approxDimension;
-    error.Stats[1] = weight.empty() ? end - begin : Accumulate(weight, 0);
+    error.Stats[1] = weight.empty() ? end - begin : Accumulate(weight.Slice(begin, end - begin), 0.0);
     return error;
 }
 

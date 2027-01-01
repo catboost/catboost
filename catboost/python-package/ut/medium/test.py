@@ -2592,6 +2592,25 @@ def test_multilabel_eval_metric():
             assert metric_per_class[j] == eval_metric(target[:, j], approx[:, j], metric)[0]
 
 
+@pytest.mark.parametrize('metric', ['MultiLogloss', 'MultiCrossEntropy'])
+@pytest.mark.parametrize('weights, repeats, thread_count', [
+    ([0.25, 0.75], 1, 1),
+    # Use enough objects to split evaluation across threads.
+    ([1, 3], 6000, 1),
+    ([1, 3], 6000, 2),
+    ([0.5, 1.5], 6000, 1),
+    ([0.5, 1.5], 6000, 2),
+])
+def test_weighted_multilabel_eval_metric(metric, weights, repeats, thread_count):
+    target = np.tile([[1, 0], [0, 1]], (repeats, 1))
+    approx = np.tile([np.log(3), -np.log(3)], (2 * repeats, 1))
+    weight = np.tile(weights, repeats)
+    loss = np.logaddexp(0, approx) - target * approx
+    expected = np.average(loss.mean(axis=1), weights=weight)
+    result = eval_metric(target, approx, metric, weight=weight, thread_count=thread_count)
+    assert result[0] == pytest.approx(expected)
+
+
 def test_class_names(task_type):
     class_names = ['Small', 'Medium', 'Large']
 
