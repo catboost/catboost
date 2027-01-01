@@ -931,42 +931,29 @@ static double GetCatFeatureWeight(
     return 1.0;
 }
 
-static void SelectBestCandidate(
+static TBestSplitCandidate SelectBestCandidate(
     const TTrainingDataProviders& trainingData,
     const TLearnContext& ctx,
     TConstArrayRef<TCandidatesContext> candidatesContexts,
     size_t maxFeatureValueCount,
     const TFold& fold,
-    double scoreBeforeSplit,
-    double* bestScore,
-    const TCandidateInfo** bestSplitCandidate
+    double scoreBeforeSplit
 ) {
     const TFeaturesLayout& layout = *ctx.Layout;
     const auto oneHotMaxSize = ctx.Params.CatFeatureParams->OneHotMaxSize;
     const auto& featurePenaltiesOptions = ctx.Params.ObliviousTreeOptions->FeaturePenalties.Get();
     const NCatboostOptions::TPerFeaturePenalty& featureWeights = featurePenaltiesOptions.FeatureWeights;
-    double bestGain = -std::numeric_limits<double>::infinity();
-    for (const auto& candidatesContext : candidatesContexts) {
-        for (const auto& subList : candidatesContext.CandidateList) {
-            for (const auto& candidate : subList.Candidates) {
-                double score = candidate.BestScore.GetInstance(ctx.LearnProgress->Rand);
-                score *= GetCatFeatureWeight(candidate, ctx, fold, maxFeatureValueCount);
-
-                double gain = score - scoreBeforeSplit;
-                const auto bestSplit = candidate.GetBestSplit(trainingData, fold, oneHotMaxSize);
-                gain *= GetSplitFeatureWeight(
-                    bestSplit,
-                    ctx.LearnProgress->EstimatedFeaturesContext,
-                    layout,
-                    featureWeights);
-                if (gain > bestGain) {
-                    *bestScore = score;
-                    *bestSplitCandidate = &candidate;
-                    bestGain = gain;
-                }
-            }
-        }
-    }
+    return SelectBestSplitCandidate(candidatesContexts, [&](const TCandidateInfo& candidate) {
+        double score = candidate.BestScore.GetInstance(ctx.LearnProgress->Rand);
+        score *= GetCatFeatureWeight(candidate, ctx, fold, maxFeatureValueCount);
+        const auto split = candidate.GetBestSplit(trainingData, fold, oneHotMaxSize);
+        const double gain = (score - scoreBeforeSplit) * GetSplitFeatureWeight(
+            split,
+            ctx.LearnProgress->EstimatedFeaturesContext,
+            layout,
+            featureWeights);
+        return std::make_pair(score, gain);
+    });
 }
 
 
@@ -1203,9 +1190,8 @@ static TSplitTree GreedyTensorSearchOblivious(
         CheckInterrupted(); // check after long-lasting operation
         profile.AddOperation(TStringBuilder() << "Calc scores " << curDepth);
 
-        double bestScore = MINIMAL_SCORE;
-        const TCandidateInfo* bestSplitCandidate = nullptr;
-        SelectBestCandidate(data, *ctx, candidatesContexts, maxFeatureValueCount, *fold, scoreBeforeSplit, &bestScore, &bestSplitCandidate);
+        const auto [bestSplitCandidate, bestScore] = SelectBestCandidate(
+            data, *ctx, candidatesContexts, maxFeatureValueCount, *fold, scoreBeforeSplit);
         fold->DropEmptyCTRs();
         if (bestScore == MINIMAL_SCORE) {
             break;
@@ -1386,17 +1372,15 @@ inline static void CalcBestScoreAndCandidate (
     const size_t maxFeatureValueCount = subTrickInfo.IsCalcDepthwise ? subTrickInfo.MaxFeatureValueCount :
         CalcMaxFeatureValueCount(*subTrickInfo.Fold, *subTrickInfo.CandidatesContexts);
     CheckInterrupted();
-    double bestScoreLocal = MINIMAL_SCORE;
-    double scoreBeforeSplitLocal = CalcScoreWithoutSplit(id, *subTrickInfo.Fold, *subTrickInfo.Ctx);
-    SelectBestCandidate(
+    const double scoreBeforeSplitLocal = CalcScoreWithoutSplit(id, *subTrickInfo.Fold, *subTrickInfo.Ctx);
+    const auto best = SelectBestCandidate(
         *subTrickInfo.Data,
         *subTrickInfo.Ctx,
         *subTrickInfo.CandidatesContexts,
         maxFeatureValueCount,
         *subTrickInfo.Fold,
-        scoreBeforeSplitLocal,
-        &bestScoreLocal,
-        bestSplitCandidateLocal);
+        scoreBeforeSplitLocal);
+    *bestSplitCandidateLocal = best.Candidate;
     subTrickInfo.Fold->DropEmptyCTRs();
     if (*bestSplitCandidateLocal) {
         *bestSplitLocal = (*bestSplitCandidateLocal)->GetBestSplit(
@@ -1404,7 +1388,7 @@ inline static void CalcBestScoreAndCandidate (
             *subTrickInfo.Fold,
             subTrickInfo.Ctx->Params.CatFeatureParams->OneHotMaxSize);
     }
-    *gainLocal = bestScoreLocal - scoreBeforeSplitLocal;
+    *gainLocal = best.Score - scoreBeforeSplitLocal;
 }
 
 static TVector<TBucketStats> CalculateStats(

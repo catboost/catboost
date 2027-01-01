@@ -472,6 +472,28 @@ void PostProcessingIndependent(
         const double transformedTargetOfDocument = isNotRawOutputType ? transformedTargetOfDataset[dimension][documentIdx] : 0.0;
         for (size_t referenceIdx = 0; referenceIdx < referenceCount; ++referenceIdx) {
             double rescaleCoefficient = referenceCount;
+            if (isExplainMultiClassProbabilities && approxOfDocument == approxOfReferenceDatasetRef[referenceIdx]
+                && transformedTargetOfDocument != transformedTargetOfReferenceDataset[referenceIdx]) {
+                // A fixed logit (e.g. the last GPU class) still has a varying softmax probability.
+                // For document p and reference q, p_i - q_i = sum_j (p_i q_j - q_i p_j).
+                // With logit i fixed, each term can be attributed via the change in logit j.
+                for (size_t other = 0; other < approxDimension; ++other) {
+                    const double delta = approxOfDataset[other][documentIdx] - approxOfReferenceDataset[other][referenceIdx];
+                    if (delta == 0.0) {
+                        continue;
+                    }
+                    const double change =
+                        transformedTargetOfDocument * probabilitiesOfReferenceDataset[other][referenceIdx]
+                        - transformedTargetOfReferenceDataset[referenceIdx] * transformedTargetOfDataset[other][documentIdx];
+                    const double factor = change / delta / rescaleCoefficient;
+                    const auto& contributions = shapValuesForAllReferences[other][referenceIdx];
+                    for (size_t featureIdx = 0; featureIdx < featureCount; ++featureIdx) {
+                        shapValuesRef[featureIdx] += contributions[featureIdx] * factor;
+                    }
+                }
+                shapValuesRef[featureCount] += meanValues[referenceIdx] / rescaleCoefficient;
+                continue;
+            }
             double transformedCoeffient = 1.0;
             if (isNotRawOutputType && approxOfDocument != approxOfReferenceDatasetRef[referenceIdx]) {
                 transformedCoeffient = (transformedTargetOfDocument - transformedTargetOfReferenceDataset[referenceIdx]) /

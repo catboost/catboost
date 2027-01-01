@@ -12,7 +12,7 @@ void MvsBootstrapRadixSort(
     float* weights,
     const float* ders,
     ui32 size,
-    const ui64* seeds,
+    ui64* seeds,
     ui32 seedSize,
     TCudaStream stream
 );
