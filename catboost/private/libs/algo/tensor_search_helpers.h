@@ -21,6 +21,8 @@
 #include <util/generic/maybe.h>
 #include <util/generic/vector.h>
 
+#include <limits>
+
 
 class TCalcScoreFold;
 class TFold;
@@ -96,6 +98,38 @@ struct TCandidatesContext {
     TVector<NCB::TBinaryFeaturesPack> PerBinaryPackMasks;
     TVector<TVector<ui32>> SelectedFeaturesInGroups; // [groupIdx] -> {inGroupIdx_1, ..., inGroupIdx_k}
 };
+
+
+// The result belongs to one search. A leaf with no usable scores must not
+// inherit the preceding leaf's candidate when depthwise scoring reuses storage.
+struct TBestSplitCandidate {
+    const TCandidateInfo* Candidate = nullptr;
+    double Score = MINIMAL_SCORE;
+};
+
+template <class TScoreAndGain>
+TBestSplitCandidate SelectBestSplitCandidate(
+    TConstArrayRef<TCandidatesContext> candidatesContexts,
+    const TScoreAndGain& getScoreAndGain
+) {
+    TBestSplitCandidate best;
+    double bestGain = -std::numeric_limits<double>::infinity();
+    for (const auto& context : candidatesContexts) {
+        for (const auto& subList : context.CandidateList) {
+            for (const auto& candidate : subList.Candidates) {
+                if (!candidate.HasBestSplit()) {
+                    continue;
+                }
+                const auto [score, gain] = getScoreAndGain(candidate);
+                if (gain > bestGain) {
+                    best = {&candidate, score};
+                    bestGain = gain;
+                }
+            }
+        }
+    }
+    return best;
+}
 
 
 void Bootstrap(

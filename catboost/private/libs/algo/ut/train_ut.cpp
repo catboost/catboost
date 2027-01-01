@@ -1,4 +1,3 @@
-#include <catboost/private/libs/algo/tensor_search_helpers.h>
 #include <catboost/libs/fstr/shap_prepared_trees.h>
 #include <catboost/libs/model/ut/lib/model_test_helpers.h>
 #include <catboost/libs/data/data_provider_builders.h>
@@ -196,6 +195,31 @@ Y_UNIT_TEST_SUITE(TTrainTest) {
 
 
 Y_UNIT_TEST_SUITE(TSplitSelectionRegressionTest) {
+    Y_UNIT_TEST(SelectNewCandidateForEachLeaf) {
+        TVector<TCandidatesContext> contexts(1);
+        auto& context = contexts.front();
+        context.CandidateList.resize(1);
+        auto& candidates = context.CandidateList.front().Candidates;
+        candidates.resize(1);
+        candidates.front().SplitEnsemble.Type = ESplitEnsembleType::OneFeature;
+        const auto select = [&](double score) {
+            SetBestScore(0, {{score}}, ERandomScoreDistribution::Normal, 0, context, &candidates);
+            return SelectBestSplitCandidate(contexts, [](const TCandidateInfo& candidate) {
+                UNIT_ASSERT(candidate.HasBestSplit());
+                return std::make_pair(candidate.BestScore.Val, candidate.BestScore.Val);
+            });
+        };
+
+        auto best = select(2.0);
+        UNIT_ASSERT(best.Candidate == &candidates.front());
+        UNIT_ASSERT_VALUES_EQUAL(best.Score, 2.0);
+        best = select(-std::numeric_limits<double>::infinity());
+        UNIT_ASSERT(!best.Candidate);
+        UNIT_ASSERT_VALUES_EQUAL(best.Score, MINIMAL_SCORE);
+        UNIT_ASSERT(select(1.0).Candidate == &candidates.front());
+        UNIT_ASSERT(!select(std::numeric_limits<double>::quiet_NaN()).Candidate);
+    }
+
     Y_UNIT_TEST(ResetBestSplitForUnusableScores) {
         TCandidatesContext context;
         context.OneHotMaxSize = 2;
