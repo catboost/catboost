@@ -2,6 +2,7 @@
 
 #include <catboost/libs/metrics/metric.h>
 #include <catboost/libs/metrics/metric_holder.h>
+#include <catboost/libs/metrics/optimal_const_for_loss.h>
 
 #include <util/generic/array_ref.h>
 
@@ -51,4 +52,25 @@ Y_UNIT_TEST(RMSPETest) {
         UNIT_ASSERT_DOUBLES_EQUAL(metric->GetFinalError(score), 0.2965, 1e-3);
     }
 }
+}
+
+Y_UNIT_TEST_SUITE(RelativeLossLeafDeltaTest) {
+    Y_UNIT_TEST(ResidualsAreNormalizedByLabels) {
+        // labels 2, 50, 60 with current approx 100
+        const TVector<float> labels{2, 50, 60};
+        const TVector<float> residuals{-98, -50, -40};
+
+        UNIT_ASSERT_DOUBLES_EQUAL(NCB::CalculateOptimalConstApproxForMAPE(residuals, {}, labels), -98, 1e-4);
+        UNIT_ASSERT_DOUBLES_EQUAL(NCB::CalculateOptimalConstApproxForRMSPE(residuals, {}, labels), -97.859, 1e-3);
+
+        const TVector<float> weights{0, 1, 2};
+        UNIT_ASSERT_DOUBLES_EQUAL(NCB::CalculateOptimalConstApproxForMAPE(residuals, weights, labels), -40, 1e-4);
+        UNIT_ASSERT_DOUBLES_EQUAL(NCB::CalculateOptimalConstApproxForRMSPE(residuals, weights, labels), -44.186, 1e-3);
+
+        // float sums would lose the 65536 small terms next to the first one and give 8
+        TVector<float> big(65537, 8192), bigResiduals(65537, 8192);
+        big[0] = 1;
+        bigResiduals[0] = 0;
+        UNIT_ASSERT_DOUBLES_EQUAL(NCB::CalculateOptimalConstApproxForRMSPE(bigResiduals, {}, big), 7.992195, 1e-4);
+    }
 }
