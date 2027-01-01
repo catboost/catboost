@@ -145,16 +145,13 @@ static TVector<TVector<TVector<double>>> CalcSubtreeValuesForTree(
             for (size_t localIdx = reversedTree.size(); localIdx-- > 0;) {
                 size_t leafIdx = forest.GetModelTreeData()->GetNonSymmetricNodeIdToLeafId()[startOffset + localIdx];
                 size_t leafWeightIdx = leafIdx / approxDimension;
-                if (leafWeightIdx < leafWeights.size()) {
-                    if (!FuzzyEquals(1 + leafWeights[leafWeightIdx], 1 + 0.0)) {
-                        for (size_t dimension = 0; dimension < approxDimension; ++dimension) {
-                            subtreeValues[0][localIdx][dimension] +=
-                                firstLeafPtr[leafIdx + dimension]
-                                * leafWeights[leafWeightIdx];
-                        }
+                if (leafWeightIdx < leafWeights.size() && leafWeights[leafWeightIdx] > 0.0) {
+                    for (size_t dimension = 0; dimension < approxDimension; ++dimension) {
+                        subtreeValues[0][localIdx][dimension] +=
+                            firstLeafPtr[leafIdx + dimension] * leafWeights[leafWeightIdx];
                     }
                 }
-                if (localIdx > 0 && !FuzzyEquals(1 + subtreeWeights[0][localIdx], 1 + 0.0)) {
+                if (localIdx > 0 && subtreeWeights[0][localIdx] > 0.0) {
                     for (size_t dimension = 0; dimension < approxDimension; ++dimension) {
                         subtreeValues[0][reversedTree[localIdx] - startOffset][dimension] +=
                             subtreeValues[0][localIdx][dimension];
@@ -162,7 +159,7 @@ static TVector<TVector<TVector<double>>> CalcSubtreeValuesForTree(
                 }
             }
             for (int localIdx = reversedTree.size() - 1; localIdx >= 0; --localIdx) {
-                if (!FuzzyEquals(1 + subtreeWeights[0][localIdx], 1 + 0.0)) {
+                if (subtreeWeights[0][localIdx] > 0.0) {
                     for (size_t dimension = 0; dimension < approxDimension; ++dimension) {
                         subtreeValues[0][localIdx][dimension] /= subtreeWeights[0][localIdx];
                     }

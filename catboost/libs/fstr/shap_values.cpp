@@ -417,7 +417,9 @@ static void CalcNonObliviousInternalShapValuesForLeafRecursive(
         coldCoefficient
     };
 
-    if (!FuzzyEquals(1 + hotWeight, 1 + 0.0)) {
+    // Even a very small positive weight can belong to the observed leaf.
+    // Only the ratios above should depend on the weights.
+    if (hotWeight > 0.0) {
         double newZeroPathsFractionGoNode = newZeroPathsFraction * hotCoefficient;
         CalcNonObliviousInternalShapValuesForLeafRecursive(
             forest,
@@ -441,7 +443,7 @@ static void CalcNonObliviousInternalShapValuesForLeafRecursive(
         );
     }
 
-    if (!FuzzyEquals(1 + coldWeight, 1 + 0.0)) {
+    if (coldWeight > 0.0) {
         double newZeroPathsFractionSkipNode = newZeroPathsFraction * coldCoefficient;
         CalcNonObliviousInternalShapValuesForLeafRecursive(
             forest,

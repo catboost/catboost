@@ -102,7 +102,13 @@ namespace {
         return values;
     }
 
-    void CheckShapValues(ECalcTypeShapValues calcType, bool leafOnRight, bool repeatFeature, size_t dimension) {
+    void CheckShapValues(
+        ECalcTypeShapValues calcType,
+        bool leafOnRight,
+        bool repeatFeature,
+        size_t dimension,
+        double weightScale = 1.0
+    ) {
         TVector<TVector<float>> features;
         for (float x0 : {-1.0f, -0.25f, 0.5f, 2.0f}) {
             for (float x1 : {-1.0f, 0.5f, 2.0f}) {
@@ -149,6 +155,15 @@ namespace {
         }
         TFullModel model;
         builder.Build(model.ModelTrees.GetMutable());
+        if (weightScale != 1.0) {
+            // Changing the units of all weights must leave the reference contributions unchanged.
+            const auto leafWeights = model.ModelTrees->GetModelTreeData()->GetLeafWeights();
+            TVector<double> scaledWeights(leafWeights.begin(), leafWeights.end());
+            for (double& weight : scaledWeights) {
+                weight *= weightScale;
+            }
+            model.ModelTrees.GetMutable()->SetLeafWeights(scaledWeights);
+        }
         model.ModelInfo["params"] = R"({"loss_function":{"type":"MultiRMSE","params":{}}})";
         model.UpdateDynamicData();
         NPar::TLocalExecutor executor;
@@ -186,6 +201,14 @@ Y_UNIT_TEST_SUITE(TNonSymmetricShapValuesTest) {
                 for (size_t dimension : {1, 2}) {
                     CheckShapValues(ECalcTypeShapValues::Approximate, leafOnRight, repeatFeature, dimension);
                 }
+            }
+        }
+    }
+
+    Y_UNIT_TEST(SmallWeightsPreserveFeatureContributions) {
+        for (const auto calcType : {ECalcTypeShapValues::Regular, ECalcTypeShapValues::Approximate}) {
+            for (bool leafOnRight : {false, true}) {
+                CheckShapValues(calcType, leafOnRight, /*repeatFeature*/ true, /*dimension*/ 2, 1e-16);
             }
         }
     }

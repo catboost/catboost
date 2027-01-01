@@ -5268,6 +5268,37 @@ def test_shap_nonsymmetric_multirmse_additivity(grow_policy, shap_calc_type):
     check_shap_nonsymmetric_additivity('CPU', grow_policy, 'MultiRMSE', shap_calc_type)
 
 
+@pytest.mark.parametrize('shap_calc_type', ['Regular', 'Approximate'])
+def test_shap_nonsymmetric_leaf_weight_scale(shap_calc_type):
+    pool = Pool([[-1, 0], [1, 0], [1, 1], [1, 1], [1, 0]], [7, 3, 5, 5, 3])
+    model = CatBoostRegressor(
+        iterations=1, depth=2, grow_policy='Lossguide', max_leaves=3,
+        boost_from_average=False, score_function='L2', l2_leaf_reg=0,
+        learning_rate=1, random_strength=0, bootstrap_type='No', verbose=False,
+    ).fit(pool)
+    path = test_output_path('shap_weights.json')
+    model.save_model(path, format='json')
+    with open(path, encoding='utf-8') as f:
+        data = json.load(f)
+    tree = data['trees'][0]
+    # A tiny positive weight must preserve the observed leaf's value.
+    # A zero-weight leaf in the opposite subtree must not cause division by zero.
+    tree['right']['left'].update(weight=0, value=0)
+    contributions = []
+    for scale in (1, 1e4):
+        tree['left']['weight'] = 1e-14 * scale
+        tree['right']['right']['weight'] = 2 * scale
+        with open(path, 'w', encoding='utf-8') as f:
+            json.dump(data, f)
+        restored = CatBoostRegressor().load_model(path, format='json')
+        prediction = restored.predict(pool)
+        np.testing.assert_allclose(prediction, [7, 0, 5, 5, 0], rtol=1e-12, atol=1e-12)
+        shap = restored.get_feature_importance(pool, type='ShapValues', shap_calc_type=shap_calc_type)
+        np.testing.assert_allclose(shap.sum(axis=-1), prediction, rtol=1e-12, atol=1e-12)
+        contributions.append(shap)
+    np.testing.assert_allclose(contributions[0], contributions[1], rtol=1e-12, atol=1e-12)
+
+
 @pytest.mark.parametrize('calc_shap_mode', ['TreeSHAP', 'IndependentTreeSHAP'])
 def test_shap_feature_importance_modes(task_type, calc_shap_mode):
     pool = Pool(TRAIN_FILE, column_description=CD_FILE)
