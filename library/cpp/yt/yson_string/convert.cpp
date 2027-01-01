@@ -178,22 +178,26 @@ TString FormatUnexpectedMarker(char ch)
     }
 }
 
-i64 ParseInt64FromYsonString(const TYsonStringBuf& str)
+TStringBuf GetLiteralPayload(const TYsonStringBuf& str Y_LIFETIME_BOUND, char marker)
 {
     YT_ASSERT(str.GetType() == EYsonType::Node);
-    auto strBuf = str.AsStringBuf();
-    TMemoryInput input(strBuf.data(), strBuf.length());
-    char ch;
-    if (!input.ReadChar(ch)) {
+    auto input = str.AsStringBuf();
+    if (input.empty()) {
         throw TYsonLiteralParseException("Missing type marker");
     }
-    if (ch != NDetail::Int64Marker) {
+    if (input.front() != marker) {
         throw TYsonLiteralParseException(Format("Unexpected %v",
-            FormatUnexpectedMarker(ch)));
+            FormatUnexpectedMarker(input.front())));
     }
+    return input.SubStr(1);
+}
+
+i64 ParseInt64FromYsonString(const TYsonStringBuf& str)
+{
+    const auto input = GetLiteralPayload(str, NDetail::Int64Marker);
     i64 result;
     try {
-        ReadVarInt64(&input, &result);
+        ReadVarInt64(input.begin(), input.end(), &result);
     } catch (const std::exception& ex) {
         throw TYsonLiteralParseException(ex, "Failed to decode \"int64\" value");
     }
@@ -202,20 +206,10 @@ i64 ParseInt64FromYsonString(const TYsonStringBuf& str)
 
 ui64 ParseUint64FromYsonString(const TYsonStringBuf& str)
 {
-    YT_ASSERT(str.GetType() == EYsonType::Node);
-    auto strBuf = str.AsStringBuf();
-    TMemoryInput input(strBuf.data(), strBuf.length());
-    char ch;
-    if (!input.ReadChar(ch)) {
-        throw TYsonLiteralParseException("Missing type marker");
-    }
-    if (ch != NDetail::Uint64Marker) {
-        throw TYsonLiteralParseException(Format("Unexpected %v",
-            FormatUnexpectedMarker(ch)));
-    }
+    const auto input = GetLiteralPayload(str, NDetail::Uint64Marker);
     ui64 result;
     try {
-        ReadVarUint64(&input, &result);
+        ReadVarUint64(input.begin(), input.end(), &result);
     } catch (const std::exception& ex) {
         throw TYsonLiteralParseException(ex, "Failed to decode \"uint64\" value");
     }
@@ -224,20 +218,10 @@ ui64 ParseUint64FromYsonString(const TYsonStringBuf& str)
 
 TString ParseStringFromYsonString(const TYsonStringBuf& str)
 {
-    YT_ASSERT(str.GetType() == EYsonType::Node);
-    auto strBuf = str.AsStringBuf();
-    TMemoryInput input(strBuf.data(), strBuf.length());
-    char ch;
-    if (!input.ReadChar(ch)) {
-        throw TYsonLiteralParseException("Missing type marker");
-    }
-    if (ch != NDetail::StringMarker) {
-        throw TYsonLiteralParseException(Format("Unexpected %v",
-            FormatUnexpectedMarker(ch)));
-    }
+    auto input = GetLiteralPayload(str, NDetail::StringMarker);
     i64 length;
     try {
-        ReadVarInt64(&input, &length);
+        input.Skip(ReadVarInt64(input.begin(), input.end(), &length));
     } catch (const std::exception& ex) {
         throw TYsonLiteralParseException(ex, "Failed to decode string length");
     }
@@ -246,37 +230,24 @@ TString ParseStringFromYsonString(const TYsonStringBuf& str)
             "Negative string length %v",
             length));
     }
-    if (static_cast<i64>(input.Avail()) != length) {
+    if (static_cast<i64>(input.size()) != length) {
         throw TYsonLiteralParseException(Format("Incorrect remaining string length: expected %v, got %v",
             length,
-            input.Avail()));
+            input.size()));
     }
-    TString result;
-    result.ReserveAndResize(length);
-    YT_VERIFY(static_cast<i64>(input.Read(result.Detach(), length)) == length);
-    return result;
+    return TString(input);
 }
 
 double ParseDoubleFromYsonString(const TYsonStringBuf& str)
 {
-    YT_ASSERT(str.GetType() == EYsonType::Node);
-    auto strBuf = str.AsStringBuf();
-    TMemoryInput input(strBuf.data(), strBuf.length());
-    char ch;
-    if (!input.ReadChar(ch)) {
-        throw TYsonLiteralParseException("Missing type marker");
-    }
-    if (ch != NDetail::DoubleMarker) {
-        throw TYsonLiteralParseException(Format("Unexpected %v",
-            FormatUnexpectedMarker(ch)));
-    }
-    if (input.Avail() != sizeof(double)) {
+    const auto input = GetLiteralPayload(str, NDetail::DoubleMarker);
+    if (input.size() != sizeof(double)) {
         throw TYsonLiteralParseException(Format("Incorrect remaining string length: expected %v, got %v",
             sizeof(double),
-            input.Avail()));
+            input.size()));
     }
     double result;
-    YT_VERIFY(input.Read(&result, sizeof(result)));
+    ::memcpy(&result, input.data(), sizeof(result));
     return result;
 }
 

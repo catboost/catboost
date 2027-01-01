@@ -44,3 +44,44 @@ void TStringOutput::DoWriteC(char c) {
 }
 
 TStringStream::~TStringStream() = default;
+
+size_t TStdStringOutputStream::DoNext(void** ptr) {
+    const size_t size = Data_.size();
+    if (size == Data_.capacity()) {
+        Data_.reserve(FastClp2(size + MIN_BUFFER_GROW_SIZE));
+    }
+    ResizeUninitialized(Data_, Data_.capacity());
+    *ptr = Data_.data() + size;
+    return Data_.size() - size;
+}
+
+void TStdStringOutputStream::DoUndo(size_t len) {
+    Y_ABORT_UNLESS(len <= Data_.size(), "trying to undo more bytes than actually written");
+    Data_.resize(Data_.size() - len);
+}
+
+void TStdStringOutputStream::DoWrite(const void* buf, size_t len) {
+    Data_.append(static_cast<const char*>(buf), len);
+}
+
+void TStdStringOutputStream::DoWriteC(char c) {
+    Data_.push_back(c);
+}
+
+size_t TStdStringStream::DoRead(void* buf, size_t len) {
+    Pos_ = Min(Pos_, Size());
+    const auto count = Str().copy(static_cast<char*>(buf), len, Pos_);
+    Pos_ += count;
+    return count;
+}
+
+size_t TStdStringStream::DoReadTo(TString& line, char delimiter) {
+    if (Pos_ >= Size()) {
+        return 0;
+    }
+    const size_t start = Pos_;
+    const size_t end = Str().find(delimiter, start);
+    line.assign(Data() + start, (end == std::string::npos ? Size() : end) - start);
+    Pos_ = end == std::string::npos ? Size() : end + 1;
+    return Pos_ - start;
+}

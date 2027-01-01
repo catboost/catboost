@@ -540,12 +540,9 @@ void TShellCommand::TImpl::StartProcess(TShellCommand::TImpl::TPipes& pipes) {
     Copy(wideCommand.begin(), wideCommand.end(), cmdcopy.Data());
     *(cmdcopy.Data() + wideCommand.size()) = 0;
 
-    const wchar_t* cwd = NULL;
-    std::wstring cwdBuff;
-    if (WorkDir.size()) {
-        cwdBuff = GetWString(WorkDir.data());
-        cwd = cwdBuff.c_str();
-    }
+    const auto wideWorkDir = UTF8ToWide(WorkDir);
+    const std::wstring cwdBuff(wideWorkDir.begin(), wideWorkDir.end());
+    const wchar_t* cwd = cwdBuff.empty() ? nullptr : cwdBuff.c_str();
 
     void* lpEnvironment = nullptr;
     TString env;

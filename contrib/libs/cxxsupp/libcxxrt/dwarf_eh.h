@@ -293,8 +293,9 @@ static inline void read_value_with_encoding(_Unwind_Context *context,
                                             dw_eh_ptr_t *data,
                                             uint64_t *out)
 {
-	dw_eh_ptr_t start = *data;
 	unsigned char encoding = *((*data)++);
+	// DW_EH_PE_pcrel is relative to the encoded value, after the encoding byte.
+	dw_eh_ptr_t start = *data;
 	// If this value is omitted, skip it and don't touch the output value
 	if (encoding == DW_EH_PE_omit) { return; }
 

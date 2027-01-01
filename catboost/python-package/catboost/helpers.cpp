@@ -351,8 +351,8 @@ TAtomicSharedPtr<NPar::TTbbLocalExecutor<false>> GetCachedLocalExecutor(int thre
 }
 
 size_t GetMultiQuantileApproxSize(const TString& lossFunctionDescription) {
-    const auto& paramsMap = ParseLossParams(lossFunctionDescription).GetParamsMap();
-    return NCatboostOptions::GetAlphaMultiQuantile(paramsMap).size();
+    const auto lossParams = ParseLossParams(lossFunctionDescription);
+    return NCatboostOptions::GetAlphaMultiQuantile(lossParams.GetParamsMap()).size();
 }
 
 void GetNumFeatureValuesSample(

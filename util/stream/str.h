@@ -7,6 +7,9 @@
 #include <util/generic/noncopyable.h>
 #include <util/generic/store_policy.h>
 
+#include <string>
+#include <utility>
+
 /**
  * @addtogroup Streams_Strings
  * @{
@@ -241,6 +244,110 @@ public:
     void clear() {
         Clear();
     }
+};
+
+/**
+ * Output stream owning a std::string. Use std::move(out).Str() or
+ * std::move(out).ToTString() to transfer the buffer and reset the stream.
+ */
+class TStdStringOutputStream: public IZeroCopyOutput {
+public:
+    TStdStringOutputStream() = default;
+
+    explicit TStdStringOutputStream(std::string data) noexcept
+        : Data_(std::move(data))
+    {
+    }
+
+    const std::string& Str() const& noexcept Y_LIFETIME_BOUND {
+        return Data_;
+    }
+
+    std::string Str() && noexcept {
+        auto result = std::move(Data_);
+        Clear();
+        return result;
+    }
+
+    TString ToTString() const& {
+        return TString(Data_);
+    }
+
+    TString ToTString() && {
+        return TString(std::move(*this).Str());
+    }
+
+    const char* Data() const noexcept Y_LIFETIME_BOUND {
+        return Data_.data();
+    }
+
+    size_t Size() const noexcept {
+        return Data_.size();
+    }
+
+    bool Empty() const noexcept {
+        return Data_.empty();
+    }
+
+    explicit operator bool() const noexcept {
+        return !Empty();
+    }
+
+    // Reserve room for additional bytes, as in TStringOutput.
+    void Reserve(size_t size) {
+        Data_.reserve(Data_.size() + size);
+    }
+
+    virtual void Clear() noexcept {
+        Data_.clear();
+    }
+
+private:
+    size_t DoNext(void** ptr) override;
+    void DoUndo(size_t len) override;
+    void DoWrite(const void* buf, size_t len) override;
+    void DoWriteC(char c) override;
+
+    std::string Data_;
+};
+
+/** Reads start at the beginning of the string; writes always append. */
+class TStdStringStream: public TStdStringOutputStream, public IInputStream {
+public:
+    using TStdStringOutputStream::TStdStringOutputStream;
+
+    TStdStringStream() = default;
+
+    TStdStringStream(TStdStringStream&& other) noexcept
+        : TStdStringOutputStream(std::move(other))
+        , Pos_(std::exchange(other.Pos_, 0))
+    {
+    }
+
+    TStdStringStream& operator=(TStdStringStream&& other) noexcept {
+        TStdStringOutputStream::operator=(std::move(other));
+        Pos_ = std::exchange(other.Pos_, 0);
+        return *this;
+    }
+
+    void Clear() noexcept override {
+        TStdStringOutputStream::Clear();
+        Pos_ = 0;
+    }
+
+    inline bool ReadChar(char& c) {
+        if (Pos_ >= Size()) {
+            return false;
+        }
+        c = Data()[Pos_++];
+        return true;
+    }
+
+private:
+    size_t DoRead(void* buf, size_t len) override;
+    size_t DoReadTo(TString& line, char delimiter) override;
+
+    size_t Pos_ = 0;
 };
 
 /** @} */

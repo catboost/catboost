@@ -5,9 +5,6 @@
 #include <catboost/libs/helpers/exception.h>
 #include <catboost/private/libs/labels/helpers.h>
 #include <catboost/private/libs/options/enum_helpers.h>
-#include <catboost/private/libs/options/json_helper.h>
-#include <catboost/private/libs/options/loss_description.h>
-#include <catboost/private/libs/options/class_label_options.h>
 
 #include <library/cpp/svnversion/svnversion.h>
 
@@ -17,7 +14,6 @@
 #include <util/generic/algorithm.h>
 #include <util/generic/array_ref.h>
 #include <util/generic/hash_set.h>
-#include <util/generic/mapfindptr.h>
 #include <util/generic/string.h>
 #include <util/generic/vector.h>
 #include <util/generic/utility.h>
@@ -57,11 +53,21 @@ void NCB::NOnnx::InitMetadata(
     opset->set_domain(onnx::AI_ONNX_ML_DOMAIN);
     opset->set_version(2);
 
-    if (AnyOf(onnxModel->graph().node(), [](const auto& node) { return node.domain().empty(); })) {
-        // ONNX Runtime guarantees backward compatibility starting at standard-domain opset 7.
+    int standardVersion = 0;
+    for (const auto& node : onnxModel->graph().node()) {
+        if (node.domain().empty()) {
+            // Constant supports integer and string class labels starting at opset 9.
+            if (node.op_type() == "Constant") {
+                standardVersion = 9;
+                break;
+            }
+            standardVersion = 7;
+        }
+    }
+    if (standardVersion) {
         auto* standardOpset = onnxModel->add_opset_import();
         standardOpset->set_domain("");
-        standardOpset->set_version(7);
+        standardOpset->set_version(standardVersion);
     }
 
     onnxModel->set_producer_name("CatBoost");
@@ -102,43 +108,16 @@ void NCB::NOnnx::InitMetadata(
 }
 
 
-static bool IsClassifierModel(const TFullModel& model) {
-    if (model.ModelTrees->GetDimensionsCount() > 1) { // multiclass
-        return true;
-    }
-
-    if (const auto* modelInfoParams = MapFindPtr(model.ModelInfo, "params")) {
-        NJson::TJsonValue paramsJson = ReadTJsonValue(*modelInfoParams);
-
-        if (paramsJson.Has("loss_function")) {
-            NCatboostOptions::TLossDescription modelLossDescription;
-            modelLossDescription.Load(paramsJson["loss_function"]);
-
-            if (IsClassificationObjective(modelLossDescription.LossFunction)) {
-                return true;
-            }
-        }
-    }
-
-    return false;
-}
-
-
-/*
- * TLabelContainer is either TVector<TJsonValue> or TJsonArray
- * call with non-empty classLabels only
- * only one of classLabelsInt64 or classLabelsString returned nonempty
- */
-template <class TLabelContainer>
-static void GetClassLabelsImpl(
-    const TLabelContainer& classLabels,
+// Summed models can retain class labels without the training parameters.
+static void GetClassLabels(
+    const TFullModel& model,
     TVector<i64>* classLabelsInt64,
     TVector<TString>* classLabelsString) {
 
-    CB_ENSURE(!classLabels.empty(), "Class labels are missing");
-
-    classLabelsInt64->clear();
-    classLabelsString->clear();
+    const auto classLabels = model.GetModelClassLabels();
+    if (classLabels.empty()) {
+        return;
+    }
 
     switch (classLabels.begin()->GetType()) {
         case NJson::JSON_INTEGER:
@@ -165,22 +144,6 @@ static void GetClassLabelsImpl(
             CB_ENSURE(false, "Unexpected label type");
     }
 }
-
-// only one of classLabelsInt64 or classLabelsString returned nonempty
-static void GetClassLabels(
-    const TFullModel& model,
-    TVector<i64>* classLabelsInt64,
-    TVector<TString>* classLabelsString) {
-
-    classLabelsInt64->clear();
-    classLabelsString->clear();
-
-    const TVector<NJson::TJsonValue> classLabels = model.GetModelClassLabels();
-    if (!classLabels.empty()) {
-        GetClassLabelsImpl(classLabels, classLabelsInt64, classLabelsString);
-    }
-}
-
 
 static void InitValueInfo(
     const TString& name,
@@ -350,17 +313,13 @@ private:
 
 // Compare raw margins, rather than rounded probabilities: finite margins must
 // still select the positive class at threshold 0 and the negative class at 1.
-static bool TryAddBinaryClassifierOutputs(
+static void AddBinaryClassifierOutputs(
     const TFullModel& model,
     const TString& margin,
+    const TVector<i64>& labelsInt,
+    const TVector<TString>& labelsString,
     onnx::GraphProto* graph) {
 
-    TVector<i64> labelsInt;
-    TVector<TString> labelsString;
-    GetClassLabels(model, &labelsInt, &labelsString);
-    if (labelsInt.empty() && labelsString.empty()) {
-        return false;
-    }
     CB_ENSURE(labelsInt.size() + labelsString.size() == 2,
         "ONNX binary classification requires exactly two class labels");
     TOnnxGraphBuilder builder(graph);
@@ -402,7 +361,6 @@ static bool TryAddBinaryClassifierOutputs(
     builder.Node("Gather", {builder.Constant(labels), indices}, "label");
     InitValueInfo("label", labelType, Nothing(), graph->add_output());
     InitProbabilitiesOutput("probabilities", labelType, graph->add_output());
-    return true;
 }
 
 
@@ -837,15 +795,18 @@ void NCB::NOnnx::ConvertTreeToOnnxGraph(
     treesNode->set_domain(onnx::AI_ONNX_ML_DOMAIN);
 
     treesNode->add_input(layout.TreesInputName);
-    const bool customThreshold = trees.GetDimensionsCount() == 1
-        && model.GetBinClassProbabilityThreshold() != DEFAULT_BINCLASS_PROBABILITY_THRESHOLD;
-    const bool isClassifierModel = !customThreshold && IsClassifierModel(model);
+    TVector<i64> classLabelsInt64;
+    TVector<TString> classLabelsString;
+    GetClassLabels(model, &classLabelsInt64, &classLabelsString);
+    const bool hasClassLabels = !classLabelsInt64.empty() || !classLabelsString.empty();
+    // ONNX Runtime can return binary class indices instead of the actual integer labels.
+    const bool mapIntegerLabels = classLabelsInt64.size() == 2
+        && (classLabelsInt64[0] != 0 || classLabelsInt64[1] != 1);
+    const bool explicitBinaryOutputs = trees.GetDimensionsCount() == 1 && hasClassLabels
+        && (mapIntegerLabels || model.GetBinClassProbabilityThreshold() != DEFAULT_BINCLASS_PROBABILITY_THRESHOLD);
+    const bool isClassifierModel = !explicitBinaryOutputs && (hasClassLabels || trees.GetDimensionsCount() > 1);
     if (isClassifierModel) {
         treesNode->set_op_type("TreeEnsembleClassifier");
-
-        TVector<i64> classLabelsInt64;
-        TVector<TString> classLabelsString;
-        GetClassLabels(model, &classLabelsInt64, &classLabelsString);
 
         AddClassLabelsAttribute(classLabelsInt64, classLabelsString, treesNode);
         AddAttribute(
@@ -893,8 +854,9 @@ void NCB::NOnnx::ConvertTreeToOnnxGraph(
         treesNode->add_output("predictions");
     }
 
-    const bool hasBinaryOutputs = customThreshold && TryAddBinaryClassifierOutputs(model, "predictions", onnxGraph);
-    if (!isClassifierModel && !hasBinaryOutputs) {
+    if (explicitBinaryOutputs) {
+        AddBinaryClassifierOutputs(model, "predictions", classLabelsInt64, classLabelsString, onnxGraph);
+    } else if (!isClassifierModel) {
         InitValueInfo(
             "predictions",
             onnx::TensorProto_DataType_FLOAT,

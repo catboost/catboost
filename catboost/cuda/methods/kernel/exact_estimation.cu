@@ -7,39 +7,39 @@ namespace NKernel {
     template <int BLOCK_SIZE>
     __global__ void ComputeWeightedQuantileWithBinarySearchImpl(const float* targets,
                                                                 const float* weightsPrefixSum,
-                                                                ui32 objectsCount,
                                                                 const float* needWeights,
                                                                 const ui32* beginOffsets,
                                                                 const ui32* endOffsets,
+                                                                ui32 binCount,
                                                                 float* point,
-                                                                float alpha,
-                                                                ui32 binarySearchIterations) {
+                                                                float alpha) {
+        // one thread per leaf
         const ui32 i = blockIdx.x * BLOCK_SIZE + threadIdx.x;
-        if (i >= objectsCount) {
+        if (i >= binCount) {
             return;
         }
 
-        ui32 left = beginOffsets[i];
-        ui32 right = endOffsets[i] == 0 ? 0 : endOffsets[i] - 1;
-
-        if (left > right) {
+        const ui32 begin = beginOffsets[i];
+        const ui32 end = endOffsets[i];
+        if (begin >= end) {
             point[i] = 0;
             return;
         }
 
-        const float eps = std::numeric_limits<float>::epsilon();
-        for (ui32 index = 0; index < binarySearchIterations; ++index) {
-            ui32 middle = left + (right - left) / 2;
+        // the first object of the leaf whose weight prefix reaches the quantile, objects sorted by target
+        ui32 left = begin;
+        ui32 right = end - 1;
+        while (left < right) {
+            const ui32 middle = left + (right - left) / 2;
 
-            if (weightsPrefixSum[middle] < needWeights[i] - eps) {
-                left = middle;
+            if (weightsPrefixSum[middle] < needWeights[i]) {
+                left = middle + 1;
             } else {
                 right = middle;
             }
         }
 
-        point[i] = targets[right];
-        return;
+        point[i] = targets[left];
     }
 
     template <int BLOCK_SIZE>
@@ -54,12 +54,8 @@ namespace NKernel {
         const ui32 end = endOffsets[blockIdx.x];
 
         __shared__ float localBuffer[BLOCK_SIZE];
-        localBuffer[threadIdx.x] = 0;
 
-        if (begin >= end) {
-            return;
-        }
-
+        // every thread of the block reaches the reduction: it reads the values of the whole warp
         float totalSum = 0;
         for (ui32 idx = begin; idx < end; idx += BLOCK_SIZE) {
             totalSum += weights[idx];
@@ -139,27 +135,24 @@ namespace NKernel {
 
     void ComputeWeightedQuantileWithBinarySearch(const float* targets,
                                                  const float* weightsPrefixSum,
-                                                 ui32 objectsCount,
                                                  const float* needWeights,
                                                  const ui32* beginOffsets,
                                                  const ui32* endOffsets,
                                                  ui32 binCount,
                                                  float* point,
                                                  float alpha,
-                                                 ui32 binarySearchIterations,
                                                  TCudaStream stream) {
         const ui32 blockSize = 256;
         const ui32 blocksNum = CeilDivide(binCount, blockSize);
 
         ComputeWeightedQuantileWithBinarySearchImpl<blockSize> << < blocksNum, blockSize, 0, stream >> > (targets,
                                                                                                           weightsPrefixSum,
-                                                                                                          objectsCount,
                                                                                                           needWeights,
                                                                                                           beginOffsets,
                                                                                                           endOffsets,
+                                                                                                          binCount,
                                                                                                           point,
-                                                                                                          alpha,
-                                                                                                          binarySearchIterations);
+                                                                                                          alpha);
     }
 
     void MakeEndOfBinsFlags(const ui32* beginOffsets,

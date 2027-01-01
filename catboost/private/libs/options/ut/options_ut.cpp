@@ -5,6 +5,8 @@
 #include <catboost/private/libs/options/enums.h>
 #include <catboost/private/libs/options/system_options.h>
 #include <catboost/private/libs/options/catboost_options.h>
+#include <catboost/private/libs/options/defaults_helper.h>
+#include <catboost/private/libs/options/output_file_options.h>
 
 Y_UNIT_TEST_SUITE(TOptionsTest) {
     using namespace NCatboostOptions;
@@ -128,5 +130,97 @@ Y_UNIT_TEST_SUITE(TOptionsTest) {
         TCatBoostOptions options(ETaskType::GPU);
         options.SetNotSpecifiedOptionsToDefaults();
         TestSaveLoad(options, ETaskType::GPU);
+    }
+
+    Y_UNIT_TEST(TestGpuMultiQuantileDefaults) {
+        NJson::TJsonValue tree;
+        tree["task_type"] = ToString<ETaskType>(ETaskType::GPU);
+        tree["loss_function"]["type"] = ToString(ELossFunction::MultiQuantile);
+        tree["loss_function"]["params"]["alpha"] = "0.2,0.8";
+
+        TCatBoostOptions options(ETaskType::GPU);
+        options.Load(tree);
+
+        // MultiQuantile is trained on GPU with plain boosting only, and that makes exact leaf estimation the default
+        UNIT_ASSERT_VALUES_EQUAL(options.BoostingOptions->BoostingType.Get(), EBoostingType::Plain);
+        UNIT_ASSERT_VALUES_EQUAL(
+            options.ObliviousTreeOptions->LeavesEstimationMethod.Get(),
+            ELeavesEstimation::Exact);
+    }
+
+    static NJson::TJsonValue MakeGpuMultiQuantileOptions() {
+        NJson::TJsonValue tree;
+        tree["task_type"] = ToString<ETaskType>(ETaskType::GPU);
+        tree["loss_function"]["type"] = ToString(ELossFunction::MultiQuantile);
+        tree["loss_function"]["params"]["alpha"] = "0.2,0.8";
+        return tree;
+    }
+
+    Y_UNIT_TEST(TestGpuMultiQuantileRejectsMvs) {
+        auto tree = MakeGpuMultiQuantileOptions();
+        tree["tree_learner_options"]["bootstrap"]["type"] = ToString(EBootstrapType::MVS);
+
+        TCatBoostOptions options(ETaskType::GPU);
+        UNIT_ASSERT_EXCEPTION_CONTAINS(options.Load(tree), TCatBoostException, "MVS is not supported for MultiQuantile on GPU");
+    }
+
+    Y_UNIT_TEST(TestGpuMultiQuantileRejectsNonDefaultDelta) {
+        auto tree = MakeGpuMultiQuantileOptions();
+        tree["loss_function"]["params"]["delta"] = "0.001";
+
+        TCatBoostOptions options(ETaskType::GPU);
+        UNIT_ASSERT_EXCEPTION_CONTAINS(
+            options.Load(tree),
+            TCatBoostException,
+            "MultiQuantile on GPU supports only delta=1e-6");
+    }
+
+    Y_UNIT_TEST(TestMultiQuantileOptionsAcceptSingleQuantile) {
+        for (auto taskType : {ETaskType::CPU, ETaskType::GPU}) {
+            NJson::TJsonValue tree;
+            tree["task_type"] = ToString(taskType);
+            tree["loss_function"]["type"] = ToString(ELossFunction::MultiQuantile);
+            TCatBoostOptions options(taskType);
+            UNIT_ASSERT_NO_EXCEPTION(options.Load(tree));
+            tree["loss_function"]["params"]["alpha"] = "0.2";
+            UNIT_ASSERT_NO_EXCEPTION(options.Load(tree));
+        }
+    }
+
+    Y_UNIT_TEST(TestCpuMultiQuantileAcceptsMvsAndDelta) {
+        NJson::TJsonValue tree;
+        tree["task_type"] = ToString<ETaskType>(ETaskType::CPU);
+        tree["loss_function"]["type"] = ToString(ELossFunction::MultiQuantile);
+        tree["loss_function"]["params"]["alpha"] = "0.2,0.8";
+        tree["loss_function"]["params"]["delta"] = "0.001";
+        tree["tree_learner_options"]["bootstrap"]["type"] = ToString(EBootstrapType::MVS);
+
+        TCatBoostOptions options(ETaskType::CPU);
+        UNIT_ASSERT_NO_EXCEPTION(options.Load(tree));
+    }
+
+    Y_UNIT_TEST(TestGpuMultiQuantileKeepsDefaultMetricPeriod) {
+        TCatBoostOptions options(ETaskType::GPU);
+        options.Load(MakeGpuMultiQuantileOptions());
+
+        TOutputFilesOptions outputOptions;
+        UpdateMetricPeriodOption(options, &outputOptions);
+        UNIT_ASSERT(!outputOptions.IsMetricPeriodSet());
+    }
+
+    Y_UNIT_TEST(TestGpuSingleQuantileMetricIsHeavy) {
+        NJson::TJsonValue tree;
+        tree["task_type"] = ToString<ETaskType>(ETaskType::GPU);
+        tree["loss_function"]["type"] = ToString(ELossFunction::RMSE);
+        tree["metrics"]["custom_metrics"][0]["type"] = ToString(ELossFunction::MultiQuantile);
+        tree["metrics"]["custom_metrics"][0]["params"]["alpha"] = "0.5";
+
+        TCatBoostOptions options(ETaskType::GPU);
+        options.Load(tree);
+
+        // a single quantile is computed on CPU, so the metric is not evaluated on every iteration by default
+        TOutputFilesOptions outputOptions;
+        UpdateMetricPeriodOption(options, &outputOptions);
+        UNIT_ASSERT_VALUES_EQUAL(outputOptions.GetMetricPeriod(), 5);
     }
 }

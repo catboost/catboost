@@ -17,7 +17,9 @@ namespace NCB {
             return ui32(2);
         } else if (lossFunction == ELossFunction::MultiQuantile) {
             const auto& paramsMap = catBoostOptions.LossFunctionDescription.Get().GetLossParams().GetParamsMap();
-            return NCatboostOptions::GetAlphaMultiQuantile(paramsMap).size();
+            const auto quantileCount = NCatboostOptions::GetAlphaMultiQuantile(paramsMap).size();
+            CB_ENSURE(quantileCount >= 2, "Parameter alpha should contain at least two quantiles separated by comma");
+            return quantileCount;
         } else if (lossFunction == ELossFunction::SurvivalAft) {
             return ui32(1);
         } else if (IsMultiTargetObjective(lossFunction)) {

@@ -164,7 +164,15 @@ namespace NCB {
                                         TEmbeddingFeatureCalcer* featureCalcer) {
         auto lda = dynamic_cast<TLinearDACalcer*>(featureCalcer);
         Y_ASSERT(lda);
-        lda->ClassesDist[lda->IsClassification ? (size_t)target : 0].AddVector(embed);
+        if (!lda->IsClassification) {
+            // Online features must stay zero until the first observation.
+            if (lda->Size == 0) {
+                Flush(featureCalcer);
+            }
+            ++lda->Size;
+            return;
+        }
+        lda->ClassesDist[static_cast<size_t>(target)].AddVector(embed);
         ++lda->Size;
         if (2 * LastFlush <= lda->Size) {
             Flush(featureCalcer);
@@ -176,29 +184,43 @@ namespace NCB {
         auto lda = dynamic_cast<TLinearDACalcer*>(featureCalcer);
         Y_ASSERT(lda);
         ui32 dim = lda->TotalDimension;
-        TVector<float> totalScatter(dim * dim, 0);
-        lda->TotalScatterCalculation(&totalScatter);
+        ui32 observedClasses = 0;
         if (lda->IsClassification) {
             lda->BetweenMatrix.assign(dim * dim, 0);
             for (size_t classIdx = 0; classIdx < lda->ClassesDist.size(); ++classIdx) {
                 float weight = lda->ClassesDist[classIdx].TotalSize() / lda->Size;
+                if (weight == 0) {
+                    continue;
+                }
+                ++observedClasses;
                 std::transform(lda->BetweenMatrix.begin(), lda->BetweenMatrix.end(),
                                lda->ClassesDist[classIdx].ScatterMatrix.begin(),
                                lda->BetweenMatrix.begin(), [weight](float x, float y) {
                                    return x + weight * y;
                                });
             }
+            for (ui32 idx = 0; idx < lda->BetweenMatrix.size(); idx += dim + 1) {
+                lda->BetweenMatrix[idx] += lda->RegParam;
+            }
+        }
+        if (observedClasses < 2) {
+            // Regression and ranking have no class separation either.
+            // Between-class scatter is zero. Use the last columns of the identity
+            // instead of letting roundoff in the scatter matrix choose the basis.
+            lda->ProjectionMatrix.assign(lda->ProjectionMatrix.size(), 0.0f);
+            const ui32 firstAxis = dim - lda->ProjectionDimension;
+            for (int i = 0; i < lda->ProjectionDimension; ++i) {
+                lda->ProjectionMatrix[i * dim + firstAxis + i] = 1.0f;
+            }
         } else {
-            lda->BetweenMatrix = lda->ClassesDist[0].ScatterMatrix;
+            TVector<float> totalScatter(dim * dim, 0);
+            lda->TotalScatterCalculation(&totalScatter);
+            CalculateProjection(&lda->BetweenMatrix,
+                                &totalScatter,
+                                &lda->ProjectionMatrix,
+                                &lda->EigenValues,
+                                &lda->ProjectionCalculationCache);
         }
-        for (ui32 idx = 0; idx < lda->BetweenMatrix.size(); idx+= dim + 1) {
-            lda->BetweenMatrix[idx] += lda->RegParam;
-        }
-        CalculateProjection(&lda->BetweenMatrix,
-                            &totalScatter,
-                            &lda->ProjectionMatrix,
-                            &lda->EigenValues,
-                            &lda->ProjectionCalculationCache);
         if (lda->IsClassification && lda->ComputeProbabilities) {
             InverseMatrix(&lda->BetweenMatrix, lda->TotalDimension);
         }

@@ -81,7 +81,9 @@ void SetValue(int val);
 
 #### Macros
 
-If you do have to use a macro, you need to make sure that it is unique (for example, it should match the hierarchy of directories in the path to this file). If the macro is intended to be used as part of your library's API, then the macro must have the `Y_` prefix (for example, see the macros in `util/system/compiler.h`).
+If you do have to use macros, you need to make sure that their names are unique. In order to do that it is recommended to add a prefix to the macro name that contains the path in the repository to the file that contains this macro (with path separators replaced with `_`).
+
+If the macro is intended to be used as part of your library's API, then the macro must have the `Y_` prefix (for example, see the macros in `util/system/compiler.h`).
 
 #### Enumerations
 
@@ -591,6 +593,7 @@ The include files should not be interdependent, meaning an include file must be 
 The `using namespace` declaration must not appear at global scope in include files unless it is used to introduce literals from the standard library.
 Note: include file `util/generic/strbuf.h` adds `operator ""sv()` to global scope.
 
+If a `cpp` file contains definitions for the declarations in the corresponding header (`h`) file, do not include again header files that have already been included in this corresponding header file.
 
 Include files should be specified in the order of less general to more general (regardless of whether it's in cpp or another include), so that a more specific file is included before a more general file. This order allows you to once again check the independence of the other included header files. For example, for the `library/cpp/json/some_program/some_class.cpp` file, the order of inclusion is:
 
@@ -626,7 +629,7 @@ Include files should be specified in the order of less general to more general (
 #include <util/system/yassert.h>
 ```
 
-- C header files.
+- C++ standard library header files.
 ```cpp
 #include <cmath>
 #include <cstdio>
