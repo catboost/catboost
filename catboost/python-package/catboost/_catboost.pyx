@@ -3,6 +3,33 @@
 # cython: wraparound=False, boundscheck=False, initializedcheck=False
 # cython: language_level=2
 
+cimport cython
+from cpython cimport PyList_GET_ITEM, PyTuple_GET_ITEM, PyFloat_AsDouble
+from cython.operator cimport dereference, preincrement
+from cpython.pycapsule cimport PyCapsule_GetPointer, PyCapsule_IsValid
+from cpython cimport bool as py_bool
+
+from libc.math cimport isnan, modf
+from libc.stdint cimport uint32_t, uint64_t, uintptr_t
+from libc.string cimport memcpy
+from libcpp cimport bool as bool_t
+from libcpp cimport nullptr
+from libcpp.map cimport map as cmap
+from libcpp.vector cimport vector
+from libcpp.pair cimport pair
+from libcpp.utility cimport move
+from cpython.ref cimport PyObject
+
+from util.generic.array_ref cimport TArrayRef, TConstArrayRef
+from util.generic.hash cimport THashMap
+from util.generic.hash_set cimport THashSet
+from util.generic.maybe cimport TMaybe
+from util.generic.ptr cimport TAtomicSharedPtr, THolder, TIntrusivePtr, MakeHolder
+from util.generic.string cimport TString, TStringBuf
+from util.generic.vector cimport TVector
+from util.system.types cimport ui8, ui16, ui32, ui64, i32, i64
+from util.string.cast cimport StrToD, TryFromString, ToString
+
 from catboost.base_defs cimport *
 from catboost.libs.model.cython cimport *
 
@@ -50,6 +77,8 @@ except ImportError:
     _polars_version = (0, 0)
 
 _polars_is_series_of_list_to_numpy_correct = _polars_version >= (1, 9)
+cdef bool_t _polars_categorical_dtype_has_categories_to_series = _polars_version >= (1, 39)
+cdef bool_t _polars_are_categories_global = _polars_version >= (2, 0)
 
 # pandas.NA singleton is available only since pandas 1.0.0
 _pandas_NA = getattr(pd, 'NA', None)
@@ -63,33 +92,6 @@ _pandas_nullable_numeric_dtype_names = frozenset([
 ])
 
 np.import_array()
-
-cimport cython
-from cpython cimport PyList_GET_ITEM, PyTuple_GET_ITEM, PyFloat_AsDouble
-from cython.operator cimport dereference, preincrement
-from cpython.pycapsule cimport PyCapsule_GetPointer, PyCapsule_IsValid
-from cpython cimport bool as py_bool
-
-from libc.math cimport isnan, modf
-from libc.stdint cimport uint32_t, uint64_t, uintptr_t
-from libc.string cimport memcpy
-from libcpp cimport bool as bool_t
-from libcpp cimport nullptr
-from libcpp.map cimport map as cmap
-from libcpp.vector cimport vector
-from libcpp.pair cimport pair
-from libcpp.utility cimport move
-from cpython.ref cimport PyObject
-
-from util.generic.array_ref cimport TArrayRef, TConstArrayRef
-from util.generic.hash cimport THashMap
-from util.generic.hash_set cimport THashSet
-from util.generic.maybe cimport TMaybe
-from util.generic.ptr cimport TAtomicSharedPtr, THolder, TIntrusivePtr, MakeHolder
-from util.generic.string cimport TString, TStringBuf
-from util.generic.vector cimport TVector
-from util.system.types cimport ui8, ui16, ui32, ui64, i32, i64
-from util.string.cast cimport StrToD, TryFromString, ToString
 
 
 include "_util.pxi"
@@ -2985,6 +2987,17 @@ cdef object _set_features_order_data_pd_data_frame_sparse_column(
     return new_data_holders
 
 
+cdef _get_cat_value_as_bytes_string(ui32 flat_feature_idx, object cat_value, TString* result):
+    try:
+        get_id_object_bytes_string_representation(cat_value, result)
+    except CatBoostError:
+        raise CatBoostError(
+            'Invalid type for cat_feature category for [feature_idx={}]={} :'
+            ' cat_features must be integer or string, real number values and NaN values'
+            ' should be converted to string.'.format(flat_feature_idx, cat_value)
+        )
+
+
 cdef _set_hashed_cat_values(
     ui32 flat_feature_idx,
     const categories_codes_dtype[:] categories_codes,
@@ -3013,6 +3026,11 @@ def _set_features_order_data_frame_categorical_column(
     ui32 flat_feature_idx,
     object categories, # pandas.Index or polars.Series or list[str]
     const categories_codes_dtype[:] categories_codes,
+
+    # if 'uniq_categories_codes' is non-empty then it specifies indices of a subset of 'categories' from global polars registry
+    # present in this column
+    # if this array is empty use all values in 'categories'
+    const categories_codes_dtype[:] uniq_categories_codes,
     Py_FeaturesOrderBuilderVisitor py_builder_visitor
 ):
     cdef IRawFeaturesOrderDataVisitor* builder_visitor
@@ -3035,20 +3053,20 @@ def _set_features_order_data_frame_categorical_column(
     # TODO(akhropov): make yresize accessible in Cython
     categories_as_hashed_cat_values.resize(categories_size)
     categories_as_hashed_cat_values_ref = <TArrayRef[ui32]>categories_as_hashed_cat_values
-    for category_idx in xrange(categories_size):
-        try:
-            get_id_object_bytes_string_representation(categories[category_idx], &factor_string)
-        except CatBoostError:
-            raise CatBoostError(
-                'Invalid type for cat_feature category for [feature_idx={}]={} :'
-                ' cat_features must be integer or string, real number values and NaN values'
-                ' should be converted to string.'.format(flat_feature_idx, categories[category_idx])
+    if len(uniq_categories_codes) > 0:
+        for category_idx in uniq_categories_codes:
+            _get_cat_value_as_bytes_string(flat_feature_idx, categories[category_idx], &factor_string)
+            categories_as_hashed_cat_values_ref[category_idx]  = builder_visitor[0].GetCatFeatureValue(
+                flat_feature_idx,
+                factor_string
             )
-
-        categories_as_hashed_cat_values_ref[category_idx]  = builder_visitor[0].GetCatFeatureValue(
-            flat_feature_idx,
-            factor_string
-        )
+    else:
+        for category_idx in xrange(categories_size):
+            _get_cat_value_as_bytes_string(flat_feature_idx, categories[category_idx], &factor_string)
+            categories_as_hashed_cat_values_ref[category_idx]  = builder_visitor[0].GetCatFeatureValue(
+                flat_feature_idx,
+                factor_string
+            )
 
     # TODO(akhropov): make yresize accessible in Cython
     hashed_cat_values.resize(doc_count)
@@ -3176,6 +3194,7 @@ cdef object _set_features_order_data_pd_data_frame(
                 flat_feature_idx,
                 column_data.values.categories,
                 column_data.values.codes,
+                np.empty(0, dtype=column_data.values.codes.dtype),
                 py_builder_visitor
             )
         else:
@@ -3309,19 +3328,34 @@ cdef _set_features_order_data_polars_categorical_column(
     dtype = column_data.dtype
     if dtype == pl.Categorical:
         def process():
+            if _polars_categorical_dtype_has_categories_to_series:
+                categories = dtype.categories.to_series()
+            else:
+                categories = column_data.cat.get_categories()
+
+            categories_codes = column_data.to_physical()
+            if _polars_are_categories_global:
+                uniq_categories_codes = categories_codes.unique().to_numpy()
+            else:
+                uniq_categories_codes = np.empty(0, dtype=categories_codes.to_numpy().dtype)
+
             _set_features_order_data_frame_categorical_column(
                 flat_feature_idx,
-                column_data.cat.get_categories(),
-                column_data.to_physical().to_numpy(),
+                categories,
+                categories_codes.to_numpy(),
+                uniq_categories_codes,
                 py_builder_visitor
             )
+
         dst_callbacks.append(process)
     elif isinstance(dtype, pl.Enum):
         def process():
+            categories_codes = column_data.to_physical().to_numpy()
             _set_features_order_data_frame_categorical_column(
                 flat_feature_idx,
                 dtype.categories,
-                column_data.to_physical().to_numpy(),
+                categories_codes,
+                np.empty(0, dtype=categories_codes.dtype),
                 py_builder_visitor
             )
         dst_callbacks.append(process)
@@ -3675,14 +3709,14 @@ def _set_data_from_scipy_csr_sparse(
     cdef TVector[bool_t] is_cat_feature_mask = _get_is_feature_type_mask(py_builder_visitor.features_layout, EFeatureType_Categorical)
     cdef TConstArrayRef[bool_t] is_cat_feature_ref = <TConstArrayRef[bool_t]>is_cat_feature_mask
 
-    def cast_to_nparray(array, dtype):
+    def cast_to_ndarray(array, dtype):
         if isinstance(array, np.ndarray) and array.dtype == dtype and array.flags.c_contiguous:
             return array
         return np.ascontiguousarray(array, dtype=dtype)
 
     assert numpy_indices_dtype == np.int32_t, "Type of indices in CSR sparse arrays must be int32"
-    cdef np.ndarray[np.int32_t, ndim=1] indptr_i32 = cast_to_nparray(indptr, np.int32)
-    cdef np.ndarray[np.int32_t, ndim=1] indices_i32 = cast_to_nparray(indices, np.int32)
+    cdef np.ndarray[np.int32_t, ndim=1] indptr_i32 = cast_to_ndarray(indptr, np.int32)
+    cdef np.ndarray[np.int32_t, ndim=1] indices_i32 = cast_to_ndarray(indices, np.int32)
 
     cdef TConstArrayRef[ui32] indptr_i32_ref = TConstArrayRef[ui32](<ui32*>&indptr_i32[0], len(indptr_i32))
     cdef TConstArrayRef[ui32] indices_i32_ref = TConstArrayRef[ui32](<ui32*>&indices_i32[0], len(indices_i32))
@@ -3690,7 +3724,7 @@ def _set_data_from_scipy_csr_sparse(
     cdef np.ndarray[numpy_num_or_bool_dtype, ndim=1] data_np
 
     if numpy_num_or_bool_dtype == np.float32_t:
-        data_np = cast_to_nparray(data, np.float32)
+        data_np = cast_to_ndarray(data, np.float32)
         return SetDataFromScipyCsrSparse[np.float32_t](
             indptr_i32_ref,
             TConstArrayRef[np.float32_t](<np.float32_t*>&data_np[0], len(data_np)),
@@ -3702,7 +3736,7 @@ def _set_data_from_scipy_csr_sparse(
             <ILocalExecutor*>py_builder_visitor.local_executor.Get())
 
     elif numpy_num_or_bool_dtype == np.float64_t:
-        data_np = cast_to_nparray(data, np.float64)
+        data_np = cast_to_ndarray(data, np.float64)
         return SetDataFromScipyCsrSparse[np.float64_t](
             indptr_i32_ref,
             TConstArrayRef[np.float64_t](<np.float64_t*>&data_np[0], len(data_np)),
@@ -3714,7 +3748,7 @@ def _set_data_from_scipy_csr_sparse(
             <ILocalExecutor*>py_builder_visitor.local_executor.Get())
 
     elif numpy_num_or_bool_dtype == np.int8_t:
-        data_np = cast_to_nparray(data, np.int8)
+        data_np = cast_to_ndarray(data, np.int8)
         return SetDataFromScipyCsrSparse[np.int8_t](
             indptr_i32_ref,
             TConstArrayRef[np.int8_t](<np.int8_t*>&data_np[0], len(data_np)),
@@ -3726,7 +3760,7 @@ def _set_data_from_scipy_csr_sparse(
             <ILocalExecutor*>py_builder_visitor.local_executor.Get())
 
     elif numpy_num_or_bool_dtype == np.uint8_t:
-        data_np = cast_to_nparray(data, np.uint8)
+        data_np = cast_to_ndarray(data, np.uint8)
         return SetDataFromScipyCsrSparse[np.uint8_t](
             indptr_i32_ref,
             TConstArrayRef[np.uint8_t](<np.uint8_t*>&data_np[0], len(data_np)),
@@ -3738,7 +3772,7 @@ def _set_data_from_scipy_csr_sparse(
             <ILocalExecutor*>py_builder_visitor.local_executor.Get())
 
     elif numpy_num_or_bool_dtype == np.int16_t:
-        data_np = cast_to_nparray(data, np.int16)
+        data_np = cast_to_ndarray(data, np.int16)
         return SetDataFromScipyCsrSparse[np.int16_t](
             indptr_i32_ref,
             TConstArrayRef[np.int16_t](<np.int16_t*>&data_np[0], len(data_np)),
@@ -3750,7 +3784,7 @@ def _set_data_from_scipy_csr_sparse(
             <ILocalExecutor*>py_builder_visitor.local_executor.Get())
 
     elif numpy_num_or_bool_dtype == np.uint16_t:
-        data_np = cast_to_nparray(data, np.uint16)
+        data_np = cast_to_ndarray(data, np.uint16)
         return SetDataFromScipyCsrSparse[np.uint16_t](
             indptr_i32_ref,
             TConstArrayRef[np.uint16_t](<np.uint16_t*>&data_np[0], len(data_np)),
@@ -3762,7 +3796,7 @@ def _set_data_from_scipy_csr_sparse(
             <ILocalExecutor*>py_builder_visitor.local_executor.Get())
 
     elif numpy_num_or_bool_dtype == np.int32_t:
-        data_np = cast_to_nparray(data, np.int32)
+        data_np = cast_to_ndarray(data, np.int32)
         return SetDataFromScipyCsrSparse[np.int32_t](
             indptr_i32_ref,
             TConstArrayRef[np.int32_t](<np.int32_t*>&data_np[0], len(data_np)),
@@ -3774,7 +3808,7 @@ def _set_data_from_scipy_csr_sparse(
             <ILocalExecutor*>py_builder_visitor.local_executor.Get())
 
     elif numpy_num_or_bool_dtype == np.uint32_t:
-        data_np = cast_to_nparray(data, np.uint32)
+        data_np = cast_to_ndarray(data, np.uint32)
         return SetDataFromScipyCsrSparse[np.uint32_t](
             indptr_i32_ref,
             TConstArrayRef[np.uint32_t](<np.uint32_t*>&data_np[0], len(data_np)),
@@ -3786,7 +3820,7 @@ def _set_data_from_scipy_csr_sparse(
             <ILocalExecutor*>py_builder_visitor.local_executor.Get())
 
     elif numpy_num_or_bool_dtype == np.int64_t:
-        data_np = cast_to_nparray(data, np.int64)
+        data_np = cast_to_ndarray(data, np.int64)
         return SetDataFromScipyCsrSparse[np.int64_t](
             indptr_i32_ref,
             TConstArrayRef[np.int64_t](<np.int64_t*>&data_np[0], len(data_np)),
@@ -3798,7 +3832,7 @@ def _set_data_from_scipy_csr_sparse(
             <ILocalExecutor*>py_builder_visitor.local_executor.Get())
 
     elif numpy_num_or_bool_dtype == np.uint64_t:
-        data_np = cast_to_nparray(data, np.uint64)
+        data_np = cast_to_ndarray(data, np.uint64)
         return SetDataFromScipyCsrSparse[np.uint64_t](
             indptr_i32_ref,
             TConstArrayRef[np.uint64_t](<np.uint64_t*>&data_np[0], len(data_np)),
@@ -4280,7 +4314,7 @@ cdef _set_timestamp(timestamp, IBuilderVisitor* builder_visitor):
         builder_visitor[0].AddTimestamp(i, get_timestamp_value(timestamp[i]))
 
 
-def _set_label_from_num_nparray_objects_order(
+def _set_label_from_num_ndarray_objects_order(
     np.ndarray[numpy_num_or_bool_dtype, ndim=2] label,
     Py_ObjectsOrderBuilderVisitor py_builder_visitor
 ):
@@ -4309,6 +4343,62 @@ cdef ERawTargetType _py_target_type_to_raw_target_data(py_label_type) noexcept:
         return ERawTargetType_Integer
     else:
         return ERawTargetType_String
+
+cdef _py_label_data_to_cpp(
+    label,
+    ERawTargetType* raw_target_type,
+    TVector[ITypedSequencePtr[np.float32_t]]* num_targets,
+    TVector[TVector[TString]]* string_targets
+):
+    """
+    returns (target_type, target_data_holders)
+    """
+
+    cdef Py_FloatSequencePtr py_num_target_data
+    cdef ITypedSequencePtr[np.float32_t] num_target_data
+    cdef np.ndarray target_array
+    cdef TVector[TString] string_target_data
+    cdef ui32 object_count = len(label)
+    cdef ui32 target_count = label.width if isinstance(label, pl.DataFrame) else len(label[0])
+    cdef ui32 target_idx
+    cdef ui32 object_idx
+    target_data_holders = []
+
+    target_type = type(label[0, 0] if isinstance(label, pl.DataFrame) else label[0][0])
+    raw_target_type[0] = _py_target_type_to_raw_target_data(target_type)
+    if raw_target_type[0] in (ERawTargetType_Boolean, ERawTargetType_Integer, ERawTargetType_Float):
+        for target_idx in xrange(target_count):
+            if isinstance(label, np.ndarray) and (target_type in numpy_num_or_bool_dtype_list):
+                target_array = np.ascontiguousarray(label[:, target_idx])
+            elif isinstance(label, pl.DataFrame):
+                if target_type in numpy_num_or_bool_dtype_list:
+                    target_array = label.to_series(target_idx).to_numpy()
+                else:
+                    target_array = np.empty(object_count, dtype=np.float32)
+                    for object_idx in xrange(object_count):
+                        target_array[object_idx] = label[object_idx, target_idx]
+            else:
+                target_array = np.empty(object_count, dtype=np.float32)
+                for object_idx in xrange(object_count):
+                    target_array[object_idx] = label[object_idx][target_idx]
+
+            target_data_holders.append(target_array)
+            py_num_target_data = make_non_owning_type_cast_array_holder(target_array)
+            py_num_target_data.get_result(&num_target_data)
+            num_targets[0].push_back(move(num_target_data))
+    else:
+        string_target_data.reserve(object_count)
+        for target_idx in xrange(target_count):
+            string_target_data.clear()
+            if isinstance(label, pl.DataFrame):
+                for object_idx in xrange(object_count):
+                    string_target_data.push_back(obj_to_arcadia_string(label[object_idx, target_idx]))
+            else:
+                for object_idx in xrange(object_count):
+                    string_target_data.push_back(obj_to_arcadia_string(label[object_idx][target_idx]))
+            string_targets[0].push_back(move(string_target_data))
+
+    return target_type, target_data_holders
 
 
 cdef class _PoolBase:
@@ -4370,7 +4460,7 @@ cdef class _PoolBase:
         raw_target_type = _py_target_type_to_raw_target_data(self.target_type)
         if raw_target_type in (ERawTargetType_Boolean, ERawTargetType_Integer, ERawTargetType_Float):
             if isinstance(label, np.ndarray) and (self.target_type in numpy_num_or_bool_dtype_list):
-                _set_label_from_num_nparray_objects_order(label, py_builder_visitor)
+                _set_label_from_num_ndarray_objects_order(label, py_builder_visitor)
             elif isinstance(label, pl.DataFrame):
                 for target_idx in xrange(target_count):
                     target_series = label.to_series(target_idx)
@@ -4408,49 +4498,19 @@ cdef class _PoolBase:
                         )
 
     cdef _set_label_features_order(self, label, IRawFeaturesOrderDataVisitor* builder_visitor):
-        cdef Py_FloatSequencePtr py_num_target_data
-        cdef ITypedSequencePtr[np.float32_t] num_target_data
-        cdef np.ndarray target_array
-        cdef TVector[TString] string_target_data
-        cdef ui32 object_count = len(label)
-        cdef ui32 target_count = label.width if isinstance(label, pl.DataFrame) else len(label[0])
+        cdef ERawTargetType raw_target_type
+        cdef TVector[ITypedSequencePtr[np.float32_t]] num_targets
+        cdef TVector[TVector[TString]] string_targets
         cdef ui32 target_idx
-        cdef ui32 object_idx
 
-        self.target_type = type(label[0, 0] if isinstance(label, pl.DataFrame) else label[0][0])
-        raw_target_type = _py_target_type_to_raw_target_data(self.target_type)
+        self.target_type, self.__target_data_holders = _py_label_data_to_cpp(label, &raw_target_type, &num_targets, &string_targets)
+
         if raw_target_type in (ERawTargetType_Boolean, ERawTargetType_Integer, ERawTargetType_Float):
-            self.__target_data_holders = []
-            for target_idx in xrange(target_count):
-                if isinstance(label, np.ndarray) and (self.target_type in numpy_num_or_bool_dtype_list):
-                    target_array = np.ascontiguousarray(label[:, target_idx])
-                elif isinstance(label, pl.DataFrame):
-                    if self.target_type in numpy_num_or_bool_dtype_list:
-                        target_array = label.to_series(target_idx).to_numpy()
-                    else:
-                        target_array = np.empty(object_count, dtype=np.float32)
-                        for object_idx in xrange(object_count):
-                            target_array[object_idx] = label[object_idx, target_idx]
-                else:
-                    target_array = np.empty(object_count, dtype=np.float32)
-                    for object_idx in xrange(object_count):
-                        target_array[object_idx] = label[object_idx][target_idx]
-
-                self.__target_data_holders.append(target_array)
-                py_num_target_data = make_non_owning_type_cast_array_holder(target_array)
-                py_num_target_data.get_result(&num_target_data)
-                builder_visitor[0].AddTarget(target_idx, num_target_data)
+            for target_idx in xrange(<ui32>num_targets.size()):
+                builder_visitor[0].AddTarget(target_idx, move(num_targets[target_idx]))
         else:
-            string_target_data.reserve(object_count)
-            for target_idx in xrange(target_count):
-                string_target_data.clear()
-                if isinstance(label, pl.DataFrame):
-                    for object_idx in xrange(object_count):
-                        string_target_data.push_back(obj_to_arcadia_string(label[object_idx, target_idx]))
-                else:
-                    for object_idx in xrange(object_count):
-                        string_target_data.push_back(obj_to_arcadia_string(label[object_idx][target_idx]))
-                builder_visitor[0].AddTarget(target_idx, <TConstArrayRef[TString]>string_target_data)
+            for target_idx in xrange(<ui32>string_targets.size()):
+                builder_visitor[0].AddTarget(target_idx, <TConstArrayRef[TString]>string_targets[target_idx])
 
 
     cpdef _read_pool(self, pool_file, cd_file, pairs_file, graph_file, feature_names_file, delimiter, bool_t has_header, bool_t ignore_csv_quoting, int thread_count, dict quantization_params):
@@ -4933,6 +4993,21 @@ cdef class _PoolBase:
         self.__pool.Get()[0].SetTimestamps(
             TConstArrayRef[ui64](timestamp_vector.data(), timestamp_vector.size())
         )
+
+    cpdef _set_label(self, label):
+        cdef ERawTargetType raw_target_type
+        cdef TVector[ITypedSequencePtr[np.float32_t]] num_targets
+        cdef TVector[TVector[TString]] string_targets
+
+        target_type, target_data_holders = _py_label_data_to_cpp(label, &raw_target_type, &num_targets, &string_targets)
+
+        if raw_target_type in (ERawTargetType_Boolean, ERawTargetType_Integer, ERawTargetType_Float):
+            self.__pool.Get()[0].SetTarget(raw_target_type, <TArrayRef[ITypedSequencePtr[float]]>num_targets)
+        else:
+            self.__pool.Get()[0].SetTarget(<TArrayRef[TVector[TString]]>string_targets)
+
+        self.target_type = target_type
+        self.__target_data_holders = target_data_holders
 
     cpdef _set_feature_names(self, feature_names):
         cdef TVector[TString] feature_names_vector

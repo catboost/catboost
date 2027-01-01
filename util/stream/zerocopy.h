@@ -49,6 +49,16 @@ public:
         return Next(ptr, Max<size_t>());
     }
 
+    // Intentionally hide IInputStream::ReadChar when the zero-copy API is visible.
+    inline bool ReadChar(char& c) {
+        const void* ptr;
+        if (!DoNext(&ptr, 1)) {
+            return false;
+        }
+        c = *static_cast<const char*>(ptr);
+        return true;
+    }
+
 protected:
     size_t DoRead(void* buf, size_t len) override;
     size_t DoSkip(size_t len) override;

@@ -18,7 +18,7 @@ add_executable(catboost-cuda-targets-ut)
 target_link_libraries(catboost-cuda-targets-ut PUBLIC
   contrib-libs-cxxsupp
   yutil
-  build-cow-on
+  build-cow-off
   library-cpp-cpuid_check
   cpp-testing-unittest_main
   catboost-cuda-cuda_lib
@@ -38,6 +38,7 @@ target_allocator(catboost-cuda-targets-ut
 target_sources(catboost-cuda-targets-ut PRIVATE
   ${PROJECT_SOURCE_DIR}/catboost/cuda/targets/ut/test_auc.cpp
   ${PROJECT_SOURCE_DIR}/catboost/cuda/targets/ut/test_multi_logit.cpp
+  ${PROJECT_SOURCE_DIR}/catboost/cuda/targets/ut/test_multi_quantile.cpp
   ${PROJECT_SOURCE_DIR}/catboost/cuda/targets/ut/test_query_cross_entropy.cpp
   ${PROJECT_SOURCE_DIR}/catboost/cuda/targets/ut/test_combination.cpp
   ${PROJECT_SOURCE_DIR}/catboost/cuda/targets/ut/test_tweedie.cpp

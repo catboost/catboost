@@ -18,6 +18,11 @@ namespace NKernel {
                          float* functionValue, float* der, float* der2,
                          TCudaStream stream);
 
+    void MultiQuantileValueAndDer(const float* targets, const float* weights, ui32 size,
+                                  const float* predictions, ui64 predictionStride, const ui32* indices,
+                                  const float* alpha, ui32 quantiles, float* value, float* der, ui64 derStride,
+                                  TCudaStream stream);
+
     void PointwiseTargetKernel(const float* relevs, const float* weights, ui32 size,
                                ELossFunction loss, float alpha,
                                const float* predictions,

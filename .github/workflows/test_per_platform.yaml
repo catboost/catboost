@@ -80,7 +80,8 @@ jobs:
           sudo apt-get install -y libuv1-dev
 
       - name: Setup R
-        uses: r-lib/actions/setup-r@v2
+        # 'setup-r' action is broken on macOS x64: https://github.com/r-lib/actions/issues/1129
+        uses: r-lib/setup-rig@v1
         with:
           r-version: 'release'
 
@@ -282,12 +283,31 @@ jobs:
           Set-Location -LiteralPath ${{ github.workspace }}/catboost/catboost/pytest
           python -m pytest -n auto
 
+      - if: inputs.os == 'windows'
+        name: Setup MSVC for model export tests
+        uses: TheMrMilchmann/setup-msvc-dev@v4
+        with:
+          arch: x64
+
+      - name: Run model export pytest
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+
+          $Env:CMAKE_SOURCE_DIR = Join-Path ${{ github.workspace }} catboost
+          $Env:CMAKE_BINARY_DIR = Join-Path ${{ github.workspace }} build_native_root
+          $Env:TEST_OUTPUT_DIR = Join-Path ${{ github.workspace }} test_output_model_export
+          $Env:PORT_SYNC_PATH = Join-Path ${{ github.workspace }} port_sync
+          $Env:HAVE_CUDA = 0
+          Set-Location -LiteralPath ${{ github.workspace }}/catboost/catboost/libs/model/model_export/ut
+          python -m pytest -n auto
+
       - name: Run python package tests
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
 
-          python -m pip install pytest numpy pandas ipywidgets scikit-learn "polars<2.0"
+          python -m pip install pytest numpy pandas ipywidgets scikit-learn polars onnx onnxruntime
           python -m pip uninstall -y catboost
 
           $WheelPath = (Get-ChildItem -Path ${{ github.workspace }}/catboost_python_package_dist/ -Filter "*.whl" | Select-Object -First 1).FullName
@@ -306,6 +326,7 @@ jobs:
           python -m pytest -n auto
 
       - name: Run jvm-packages/common tests
+        id: jvm_common
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -314,6 +335,7 @@ jobs:
           mvn --batch-mode test
 
       - name: Run catboost4j-prediction tests
+        id: jvm_prediction
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -327,6 +349,7 @@ jobs:
 
       - if: inputs.os != 'windows'
         name: Run catboost4j-spark tests
+        id: spark
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -336,14 +359,31 @@ jobs:
           Set-Location -LiteralPath ${{ github.workspace }}/catboost/catboost/spark/catboost4j-spark/projects/spark_3.5_2.12
           mvn --batch-mode -D"prebuilt.native.resources.dir"=${{ github.workspace }}/prebuilt/spark/catboost4j-spark_core_resources/ -D"prebuilt.native.sources.jar"=${{ github.workspace }}/prebuilt/spark/catboost4j-spark-impl-sources.jar test
 
+      - name: Upload JVM test diagnostics
+        if: >-
+          failure() && (
+            steps.jvm_common.outcome == 'failure' ||
+            steps.jvm_prediction.outcome == 'failure' ||
+            steps.spark.outcome == 'failure'
+          )
+        uses: actions/upload-artifact@v7
+        with:
+          name: jvm-test-diagnostics-${{ inputs.os }}-${{ inputs.machine }}-${{ github.run_attempt }}
+          if-no-files-found: ignore
+          path: |
+            catboost/catboost/**/target/surefire-reports/**
+            catboost/catboost/**/hs_err_pid*.log
+            catboost/catboost/**/replay_pid*.log
+
       - if: inputs.os != 'macos'
         name: Check R package
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
 
-          Rscript -e "install.packages('remotes', Ncpus = parallel::detectCores()); remotes::install_local('catboost_R_package/catboost-R-${{ inputs.os }}-${{ inputs.machine }}.tgz', INSTALL_opts = c('--no-multiarch', '--install-tests'))"
-          Rscript -e "install.packages(c('testthat','caret','tibble'), Ncpus = parallel::detectCores()); testthat::test_package('catboost')"
+          Rscript catboost/ci/install_r_packages.R remotes jsonlite testthat caret tibble
+          Rscript -e "remotes::install_local('catboost_R_package/catboost-R-${{ inputs.os }}-${{ inputs.machine }}.tgz', INSTALL_opts = c('--no-multiarch', '--install-tests'))"
+          Rscript -e "testthat::test_package('catboost')"
 
       - if: inputs.os == 'macos'
         name: Check R package
@@ -351,6 +391,7 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
 
-          Rscript -e "install.packages('remotes', Ncpus = parallel::detectCores()); remotes::install_local('catboost_R_package/catboost-R-darwin-universal2.tgz', INSTALL_opts = c('--no-multiarch', '--no-staged-install', '--install-tests'))"
-          Rscript -e "install.packages(c('testthat','caret','tibble'), Ncpus = parallel::detectCores()); testthat::test_package('catboost')"
+          Rscript catboost/ci/install_r_packages.R remotes jsonlite testthat caret tibble
+          Rscript -e "remotes::install_local('catboost_R_package/catboost-R-darwin-universal2.tgz', INSTALL_opts = c('--no-multiarch', '--no-staged-install', '--install-tests'))"
+          Rscript -e "testthat::test_package('catboost')"
 

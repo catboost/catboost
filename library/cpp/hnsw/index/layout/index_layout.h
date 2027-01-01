@@ -14,6 +14,6 @@ namespace NHnsw {
         ENeighborIdFormat Format = ENeighborIdFormat::Ui32;
         ui32 BitsPerId = 32;
         const ui8* Payload = nullptr;
-        TVector<TNeighborLevelLayout> Levels;
+        TVector<TNeighborLevelGeometry> Levels;
     };
 } // namespace NHnsw

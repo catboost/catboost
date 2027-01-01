@@ -20,6 +20,13 @@
 #include <utility>
 
 namespace NHnsw {
+    namespace NPrivate {
+        template <class TSearchContext, class TGraphAccess>
+        concept CNextGraphRowPrefetch = CGraphRowPrefetcher<TGraphAccess> && requires {
+            requires static_cast<bool>(std::decay_t<TSearchContext>::PrefetchNextGraphRow);
+        };
+    }
+
     /**
      * @brief Parameters for HNSW search configuration.
      */
@@ -177,6 +184,11 @@ namespace NHnsw {
                     if (nearest.size() >= params.StopSearchSize && distanceLess(nearest.top().Dist, cur.ResultItem.Dist)) {
                         break;
                     }
+                    if constexpr (NPrivate::CNextGraphRowPrefetch<TSearchContext, TGraphAccess>) {
+                        if (!candidates.empty()) {
+                            GraphAccess.PrefetchRow(0, candidates.top().ResultItem.Id);
+                        }
+                    }
                     const auto neighbors = neighborsGetter.GetLayerNeighbors(cur.ResultItem.Id);
                     distanceAdapter.Prefetch(neighbors);
                     for (ui32 id: neighbors) {
@@ -325,6 +337,12 @@ namespace NHnsw {
         TNeighborsView GetNeighborsView(ui32 level, ui32 id, TVector<ui32>& scratch) const {
             auto reader = GraphAccess.CreateLevelReader(level);
             return reader.GetRow(id, scratch);
+        }
+
+        void PrefetchRow(ui32 level, ui32 id) const
+            requires CGraphRowPrefetcher<TGraphAccess>
+        {
+            GraphAccess.PrefetchRow(level, id);
         }
 
         size_t GetNumLevels() const {

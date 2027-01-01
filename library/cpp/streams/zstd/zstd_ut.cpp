@@ -70,6 +70,21 @@ Y_UNIT_TEST_SUITE(TZstdTestSuite) {
         UNIT_CHECK_GENERATED_EXCEPTION(Decompress(truncated), std::exception);
     }
 
+    Y_UNIT_TEST(TestIncompleteFrameAtReadBoundary) {
+        TString compressed;
+        TStringOutput output(compressed);
+        TZstdCompress encoder(&output);
+        encoder.Write("hello", 5);
+        encoder.Flush(); // Emit the payload without finishing the frame.
+
+        TStringInput input(compressed);
+        TZstdDecompress decoder(&input);
+        char buffer[5];
+        UNIT_ASSERT_VALUES_EQUAL(decoder.Read(buffer, sizeof(buffer)), sizeof(buffer));
+        UNIT_ASSERT_VALUES_EQUAL(TStringBuf(buffer, sizeof(buffer)), "hello");
+        UNIT_ASSERT_EXCEPTION_CONTAINS(decoder.Read(buffer, sizeof(buffer)), std::exception, "Incomplete block");
+    }
+
     Y_UNIT_TEST(Test64KB) {
         auto manyAs = TString(64 * 1024, 'a');
         TString str("Hello from the Matrix!@#% How are you?}{\n\t\a");

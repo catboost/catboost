@@ -436,6 +436,7 @@ namespace NCatboostCuda {
                                                quantizedFeaturesInfo,
                                                perfectHashedToHashedCatValuesMap,
                                                classificationTargetHelper,
+                                               approxDimension,
                                                *modelHolderRef,
                                                &featureCombinationToProjection);
 
@@ -446,6 +447,7 @@ namespace NCatboostCuda {
                                                quantizedFeaturesInfo,
                                                perfectHashedToHashedCatValuesMap,
                                                classificationTargetHelper,
+                                               approxDimension,
                                                *modelHolderRef,
                                                &featureCombinationToProjection);
 

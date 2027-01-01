@@ -358,16 +358,15 @@ using namespace NFuncTools;
         {
             auto container = std::vector{1, 2, 3};
             auto mapped = Map(sqr, container);
+            static_assert(std::random_access_iterator<decltype(mapped)::iterator>);
             static_assert(
-                std::is_same_v<decltype(mapped)::iterator::iterator_category, std::random_access_iterator_tag>
-            );
+                std::is_same_v<decltype(mapped)::iterator::iterator_category, std::input_iterator_tag>);
         }
         {
             auto container = std::set<int>{1, 2, 3};
             auto mapped = Map(sqr, container);
             static_assert(
-                std::is_same_v<decltype(mapped)::iterator::iterator_category, std::input_iterator_tag>
-            );
+                std::is_same_v<decltype(mapped)::iterator::iterator_category, std::input_iterator_tag>);
         }
     }
 

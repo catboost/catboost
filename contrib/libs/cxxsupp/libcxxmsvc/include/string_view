@@ -717,11 +717,13 @@ private:
 };
 
 #if !defined(_LIBCPP_HAS_NO_CONCEPTS)
+namespace ranges {
 template <class _CharT, class _Traits>
-inline constexpr bool ranges::enable_view<basic_string_view<_CharT, _Traits>> = true;
+inline constexpr bool enable_view<basic_string_view<_CharT, _Traits>> = true;
 
 template <class _CharT, class _Traits>
-inline constexpr bool ranges::enable_borrowed_range<basic_string_view<_CharT, _Traits> > = true;
+inline constexpr bool enable_borrowed_range<basic_string_view<_CharT, _Traits> > = true;
+}
 #endif // !defined(_LIBCPP_HAS_NO_CONCEPTS)
 
 // [string.view.deduct]

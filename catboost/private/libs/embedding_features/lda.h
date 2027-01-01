@@ -52,12 +52,15 @@ namespace NCB {
             , ProjectionDimension(projectionDimension)
             , RegParam(regularization)
             , ComputeProbabilities(computeProb)
-            , ClassesDist(isClassification ? numClasses : 1, totalDimension)
             , ProjectionMatrix(totalDimension * projectionDimension)
-            , BetweenMatrix(totalDimension * totalDimension)
-            , EigenValues(TotalDimension)
-            , ProjectionCalculationCache(totalDimension * (totalDimension + 2))
-        {}
+        {
+            if (IsClassification) {
+                ClassesDist.assign(numClasses, IncrementalCloud(totalDimension));
+                BetweenMatrix.resize(totalDimension * totalDimension);
+                EigenValues.resize(totalDimension);
+                ProjectionCalculationCache.resize(totalDimension * (totalDimension + 2));
+            }
+        }
 
         void Compute(const TEmbeddingsArray& embed, TOutputFloatIterator outputFeaturesIterator) const override;
 
@@ -90,7 +93,7 @@ namespace NCB {
         float RegParam;
         bool ComputeProbabilities; // used only if IsClassification == true
         int Size = 0;
-        TVector<IncrementalCloud> ClassesDist; // if IsClassification == false (i.e. regression) contains only one element
+        TVector<IncrementalCloud> ClassesDist;
         TVector<float> ProjectionMatrix;
         TVector<float> BetweenMatrix;
         TVector<float> EigenValues;

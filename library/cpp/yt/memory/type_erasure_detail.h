@@ -9,6 +9,7 @@
 #include <concepts>
 #include <memory>
 #include <numeric>
+#include <type_traits>
 
 namespace NYT::NDetail {
 
@@ -171,7 +172,8 @@ public:
     template <class T>
     static constexpr bool IsStatic =
         (sizeof(T) <= RealSize) &&
-        (alignof(T) <= RealAlign);
+        (alignof(T) <= RealAlign) &&
+        std::is_nothrow_move_constructible_v<T>;
 
     Y_FORCE_INLINE void Set(void* ptr) noexcept
     {
@@ -538,8 +540,9 @@ public:
     // NB(arkady-e1ppa): Wrapper is stored not only the object itself.
     static constexpr bool IsStatic = TStorage::template IsStatic<TDerived>;
 
-    using TTraits = std::allocator_traits<std::allocator<std::byte>>;
-    static inline std::allocator<std::byte> Allocator = {};
+    using TAllocator = std::allocator<TDerived>;
+    using TTraits = std::allocator_traits<TAllocator>;
+    static inline TAllocator Allocator = {};
 
     template <class... TArgs>
         requires std::constructible_from<TConcrete, TArgs...>
@@ -548,43 +551,53 @@ public:
         : Concrete_(std::forward<TArgs>(args)...)
     { }
 
-    Y_FORCE_INLINE void Delete() & noexcept
-    {
-        TTraits::template destroy<TDerived>(Allocator, AsFinal());
-
-        if constexpr (!IsStatic) {
-            TTraits::deallocate(Allocator, reinterpret_cast<std::byte*>(AsFinal()), sizeof(TDerived));
-        }
-    }
-
-    Y_FORCE_INLINE void Move(TStorage& to) &&
-        requires std::movable<TConcrete>
+    template <class... TArgs>
+    static Y_FORCE_INLINE void Construct(TStorage& to, TArgs&&... args)
     {
         if constexpr (IsStatic) {
             to.Set();
-
-            TTraits::template construct<TDerived>(
+            TTraits::construct(
                 Allocator,
-                &to.template As<TDerived>(),
-                std::move(*AsFinal()));
+                static_cast<TDerived*>(to.template GetPtr</*IsStatic*/ true>()),
+                std::forward<TArgs>(args)...);
+        } else {
+            auto deallocate = [] (TDerived* ptr) noexcept {
+                TTraits::deallocate(Allocator, ptr, 1);
+            };
+            auto allocationGuard = std::unique_ptr<TDerived, decltype(deallocate)>{
+                TTraits::allocate(Allocator, 1),
+                deallocate,
+            };
+            TTraits::construct(Allocator, allocationGuard.get(), std::forward<TArgs>(args)...);
+            to.Set(allocationGuard.release());
+        }
+    }
+
+    Y_FORCE_INLINE void Delete() & noexcept
+    {
+        auto* ptr = AsFinal();
+        TTraits::destroy(Allocator, ptr);
+
+        if constexpr (!IsStatic) {
+            TTraits::deallocate(Allocator, ptr, 1);
+        }
+    }
+
+    Y_FORCE_INLINE void Move(TStorage& to) && noexcept
+        requires std::is_move_constructible_v<TConcrete>
+    {
+        if constexpr (IsStatic) {
+            Construct(to, std::move(*AsFinal()));
+            TTraits::destroy(Allocator, AsFinal());
         } else {
             to.Set(static_cast<void*>(AsFinal()));
         }
     }
 
     Y_FORCE_INLINE void Copy(TStorage& to) const &
-        requires (EnableCopy && std::copyable<TConcrete>)
+        requires (EnableCopy && std::is_copy_constructible_v<TConcrete>)
     {
-        if constexpr (IsStatic) {
-            to.Set();
-        } else {
-            to.Set(TTraits::allocate(Allocator, sizeof(TDerived)));
-        }
-
-        TTraits::template construct<TDerived>(
-            Allocator,
-            &to.template As<TDerived>(),
-            *AsFinal());
+        Construct(to, *AsFinal());
     }
 
     friend Y_FORCE_INLINE void TagInvoke(TDeleter, TDerived& this_) noexcept
@@ -593,14 +606,13 @@ public:
         this_.Delete();
     }
 
-    friend Y_FORCE_INLINE void TagInvoke(TMover<TStorage>, TDerived&& this_, TStorage& to)
-        noexcept(std::is_nothrow_move_constructible_v<TConcrete>)
+    friend Y_FORCE_INLINE void TagInvoke(TMover<TStorage>, TDerived&& this_, TStorage& to) noexcept
     {
         std::move(this_).Move(to);
     }
 
     friend Y_FORCE_INLINE void TagInvoke(TCopier<TStorage>, const TDerived& this_, TStorage& to)
-        noexcept(std::is_nothrow_copy_constructible_v<TConcrete>)
+        noexcept(IsStatic && std::is_nothrow_copy_constructible_v<TConcrete>)
     {
         this_.Copy(to);
     }

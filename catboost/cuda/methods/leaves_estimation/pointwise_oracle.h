@@ -55,6 +55,8 @@ namespace NCatboostCuda {
                                            NPar::ILocalExecutor* localExecutor) final;
 
     private:
+        TVector<float> EstimateExactMultiQuantile();
+
         ui32 SingleBinDim() const {
             const ui32 cursorDim = Cursor.GetColumnCount();
             if (DerCalcer->GetType() == ELossFunction::MultiClass) {

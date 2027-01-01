@@ -18,7 +18,7 @@ add_executable(gmtime_r)
 target_link_libraries(gmtime_r PUBLIC
   contrib-libs-cxxsupp
   yutil
-  build-cow-on
+  build-cow-off
   cpp-testing-gbenchmark
   util-draft
 )

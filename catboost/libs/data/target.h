@@ -202,6 +202,11 @@ namespace NCB {
             Data.Pairs = TFlatPairsInfo(pairs.begin(), pairs.end());
         }
 
+        void SetTarget(ERawTargetType targetType, TArrayRef<ITypedSequencePtr<float>> targets);
+
+        // elements of 'targets' can be moved from
+        void SetTarget(TArrayRef<TVector<TString>> targets);
+
         TRawTargetDataProvider GetSubset(
             const TObjectsGroupingSubset& objectsGroupingSubset,
             NPar::ILocalExecutor* localExecutor

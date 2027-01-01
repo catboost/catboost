@@ -3,6 +3,8 @@
 #include <catboost/cuda/cuda_lib/cuda_kernel_buffer.h>
 #include <catboost/cuda/cuda_lib/cuda_buffer.h>
 #include <catboost/cuda/cuda_lib/kernel.h>
+#include <catboost/cuda/cuda_util/fill.h>
+#include <catboost/cuda/cuda_util/transform.h>
 #include <catboost/cuda/cuda_util/kernel/fill.cuh>
 #include <catboost/cuda/cuda_util/kernel/transform.cuh>
 #include <catboost/cuda/targets/kernel/pointwise_targets.cuh>
@@ -14,6 +16,7 @@
 #include <catboost/cuda/gpu_data/kernel/query_helper.cuh>
 #include <catboost/cuda/targets/user_defined.h>
 
+#include <util/generic/array_ref.h>
 #include <util/generic/cast.h>
 
 namespace NKernelHost {
@@ -129,6 +132,35 @@ namespace NKernelHost {
                                            Predictions.Get(),
                                            FunctionValue.Get(), Der.Get(), Der2.Get(),
                                            stream.GetStream());
+        }
+    };
+
+    class TMultiQuantileKernel: public TStatelessKernel {
+        TCudaBufferPtr<const float> Targets, Weights, Predictions, Alpha;
+        TCudaBufferPtr<const ui32> Indices;
+        TCudaBufferPtr<float> Value, Der;
+
+    public:
+        TMultiQuantileKernel() = default;
+        TMultiQuantileKernel(TCudaBufferPtr<const float> targets, TCudaBufferPtr<const float> weights,
+                             TCudaBufferPtr<const float> predictions, TCudaBufferPtr<const float> alpha,
+                             TCudaBufferPtr<const ui32> indices, TCudaBufferPtr<float> value, TCudaBufferPtr<float> der)
+            : Targets(targets)
+            , Weights(weights)
+            , Predictions(predictions)
+            , Alpha(alpha)
+            , Indices(indices)
+            , Value(value)
+            , Der(der)
+        {
+        }
+
+        Y_SAVELOAD_DEFINE(Targets, Weights, Predictions, Alpha, Indices, Value, Der);
+
+        void Run(const TCudaStream& stream) const {
+            NKernel::MultiQuantileValueAndDer(Targets.Get(), Weights.Get(), SafeIntegerCast<ui32>(Targets.Size()),
+                Predictions.Get(), Predictions.AlignedColumnSize(), Indices.Get(), Alpha.Get(), SafeIntegerCast<ui32>(Alpha.Size()),
+                Value.Get(), Der.Get(), Der.AlignedColumnSize(), stream.GetStream());
         }
     };
 
@@ -848,6 +880,24 @@ inline void ApproximatePointwise(const TCudaBuffer<const float, TMapping>& targe
                                  ui32 stream = 0) {
     using TKernel = NKernelHost::TPointwiseTargetImplKernel;
     LaunchKernels<TKernel>(target.NonEmptyDevices(), stream, target, weights, point, alpha, lossFunction, score, weightedDer, weightedDer2);
+}
+
+template <class TMapping>
+inline void ApproximateMultiQuantile(const TCudaBuffer<const float, TMapping>& target,
+                                     const TCudaBuffer<const float, TMapping>& weights,
+                                     const TCudaBuffer<const float, TMapping>& point,
+                                     const TMirrorBuffer<const float>& alpha,
+                                     TCudaBuffer<float, TMapping>* score,
+                                     TCudaBuffer<float, TMapping>* weightedDer,
+                                     ui32 stream = 0,
+                                     const TCudaBuffer<ui32, TMapping>* indices = nullptr) {
+    CB_ENSURE(alpha.GetObjectsSlice().Size() == point.GetColumnCount(),
+              "MultiQuantile expects same number of predictions and quantiles");
+    if (score) {
+        FillBuffer(*score, 0.0f, stream);
+    }
+    LaunchKernels<NKernelHost::TMultiQuantileKernel>(target.NonEmptyDevices(), stream, target, weights, point,
+                                                     alpha, indices, score, weightedDer);
 }
 
 template <class TMapping>

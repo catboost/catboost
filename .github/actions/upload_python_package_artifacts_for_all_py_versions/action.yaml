@@ -60,3 +60,10 @@ runs:
         name: catboost-python-package-dist-cp314-cp314-${{ inputs.platform_tag }}-${{ inputs.artifacts_version }}
         path: catboost/catboost/python-package/dist/${{ inputs.catboost_package_name }}-*-cp314-cp314-${{ inputs.platform_tag }}.whl
         retention-days: ${{ inputs.artifact_retention_days }}
+
+    - name: Upload python package artifact for cp315-cp315-${{ inputs.platform_tag }}
+      uses: actions/upload-artifact@v7
+      with:
+        name: catboost-python-package-dist-cp315-cp315-${{ inputs.platform_tag }}-${{ inputs.artifacts_version }}
+        path: catboost/catboost/python-package/dist/${{ inputs.catboost_package_name }}-*-cp315-cp315-${{ inputs.platform_tag }}.whl
+        retention-days: ${{ inputs.artifact_retention_days }}

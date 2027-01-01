@@ -180,9 +180,9 @@ public:
     TString Host;                       // DNS entry
     const char* ServerName = "YWS/1.0"; // The Web server name to return in HTTP headers
     ui32 nThreads = 0;                  // Thread count for requests processing
-    ui32 MaxQueueSize = 0;              // Max allowed request count in queue
+    ui32 MaxQueueSize = 128;            // Max allowed request count in queue
     ui32 nFThreads = 1;
-    ui32 MaxFQueueSize = 0;
+    ui32 MaxFQueueSize = 16;
     ui32 MaxConnections = 100;
     int ListenBacklog = SOMAXCONN;
     ui32 EpollMaxEvents = 1;

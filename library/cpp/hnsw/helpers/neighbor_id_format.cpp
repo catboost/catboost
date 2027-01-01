@@ -6,15 +6,6 @@
 #include <bit>
 
 namespace NHnsw {
-    TVector<TNeighborLevelLayout> ToLevelLayouts(const TVector<TNeighborLevelGeometry>& geometry) {
-        TVector<TNeighborLevelLayout> levels;
-        levels.reserve(geometry.size());
-        for (const auto& level : geometry) {
-            levels.push_back({.NumNeighbors = level.NumNeighbors, .BitOffset = level.BitOffset});
-        }
-        return levels;
-    }
-
     ui32 BitsForNumItems(ui32 numItems) {
         return static_cast<ui32>(std::bit_width(numItems > 1 ? numItems - 1 : ui32(1)));
     }

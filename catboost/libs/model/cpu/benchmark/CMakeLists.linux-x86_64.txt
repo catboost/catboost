@@ -19,7 +19,7 @@ target_link_libraries(benchmark PUBLIC
   contrib-libs-linux-headers
   contrib-libs-cxxsupp
   yutil
-  build-cow-on
+  build-cow-off
   library-cpp-cpuid_check
   cpp-testing-gbenchmark
   catboost-libs-model

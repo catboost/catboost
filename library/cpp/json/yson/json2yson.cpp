@@ -1,8 +1,11 @@
 #include "json2yson.h"
 
+#include <library/cpp/json/json_writer.h>
 #include <library/cpp/yson/parser.h>
 #include <library/cpp/yson/json/json_writer.h>
 #include <library/cpp/yson/json/yson2json_adapter.h>
+
+#include <util/stream/str.h>
 
 namespace NJson2Yson {
     static void WriteJsonValue(const NJson::TJsonValue& jsonValue, NYT::TYson2JsonCallbacksAdapter* adapter) {
@@ -64,9 +67,9 @@ namespace NJson2Yson {
     }
 
     TString SerializeJsonValueAsYson(const NJson::TJsonValue& inputValue) {
-        TString result;
-        SerializeJsonValueAsYson(inputValue, result);
-        return result;
+        TStdStringOutputStream output;
+        SerializeJsonValueAsYson(inputValue, &output);
+        return std::move(output).ToTString();
     }
 
     bool DeserializeYsonAsJsonValue(IInputStream* inputStream, NJson::TJsonValue* outputValue, bool throwOnError) {
@@ -89,10 +92,14 @@ namespace NJson2Yson {
         return DeserializeYsonAsJsonValue(&inputStream, outputValue, throwOnError);
     }
 
-    void ConvertYson2Json(IInputStream* inputStream, IOutputStream* outputStream) {
-        NYT::TJsonWriter writer(outputStream, ::NYson::EYsonType::Node, NYT::JF_TEXT, NYT::JAM_ON_DEMAND, NYT::SBF_BOOLEAN);
+    static void ConvertYson2JsonImpl(IInputStream* inputStream, IOutputStream* outputStream, const NJson::TJsonWriterConfig& config) {
+        NYT::TJsonWriter writer(outputStream, config, ::NYson::EYsonType::Node, NYT::JAM_ON_DEMAND, NYT::SBF_BOOLEAN);
         NYson::TYsonParser ysonParser(&writer, inputStream, ::NYson::EYsonType::Node);
         ysonParser.Parse();
+    }
+
+    void ConvertYson2Json(IInputStream* inputStream, IOutputStream* outputStream) {
+        ConvertYson2JsonImpl(inputStream, outputStream, {});
     }
 
     void ConvertYson2Json(TStringBuf yson, IOutputStream* outputStream) {
@@ -101,9 +108,9 @@ namespace NJson2Yson {
     }
 
     TString ConvertYson2Json(TStringBuf yson) {
-        TString json;
-        TStringOutput outputStream(json);
-        ConvertYson2Json(yson, &outputStream);
-        return json;
+        TMemoryInput inputStream(yson);
+        TStdStringOutputStream outputStream;
+        ConvertYson2JsonImpl(&inputStream, &outputStream, NJson::TJsonWriterConfig{}.SetUnbuffered(true));
+        return std::move(outputStream).ToTString();
     }
 } // namespace NJson2Yson
