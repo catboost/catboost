@@ -642,11 +642,11 @@ public:
 
 private:
     double CalcDer(double approx, float target) const override {
-        return (target - approx) / (target * target);
+        return (target - approx) / Sqr(Max(1.f, Abs(target)));
     }
 
     double CalcDer2(double /*approx*/, float target) const override {
-        return - 1 / (target * target);
+        return -1 / Sqr(Max(1.f, Abs(target)));
     }
 
     double CalcDer3(double /*approx*/, float /*target*/) const override {
