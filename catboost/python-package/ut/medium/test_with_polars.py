@@ -827,6 +827,17 @@ def test_features_categorical(data_type_spec, has_nulls, n_samples, n_features, 
             check_features_with_model_methods(X, Xdf, y, feature_names, cat_features=feature_names)
 
 
+def test_sliced_categorical_column_with_unused_category():
+    # Polars 1.40 exposes Categories but still requires Series.cat.get_categories().
+    data = pl.DataFrame({
+        'num': [0, 1, 2, 3],
+        'cat': pl.Series(['unused', 'red', 'blue', 'red'], dtype=pl.Categorical),
+    }).slice(1)
+    actual = Pool(data, cat_features=['cat'])
+    expected = Pool([[1, 'red'], [2, 'blue'], [3, 'red']], cat_features=['cat'], feature_names=data.columns)
+    assert _have_equal_features(actual, expected, ignore_cat_features_hash_to_string=True)
+
+
 @pytest.mark.parametrize('invalid_dtype, message', [
     (pl.Float64, "column for feature 'invalid'"),
     (pl.Object, "Invalid type for cat_feature"),

@@ -77,7 +77,7 @@ except ImportError:
     _polars_version = (0, 0)
 
 _polars_is_series_of_list_to_numpy_correct = _polars_version >= (1, 9)
-cdef bool_t _polars_categorical_dtype_has_categories_to_series = _polars_version >= (1, 39)
+cdef bool_t _polars_categorical_dtype_has_categories_to_series = hasattr(getattr(pl, 'Categories', None), 'to_series')
 cdef bool_t _polars_are_categories_global = _polars_version >= (2, 0)
 
 # pandas.NA singleton is available only since pandas 1.0.0
