@@ -4,6 +4,8 @@
 #include <util/string/cast.h>
 #include <util/string/split.h>
 
+#include <limits>
+
 
 namespace NCB {
     void ParseBordersFileLine(
@@ -19,7 +21,14 @@ namespace NCB {
             "Each line should have two or three columns");
         *flatFeatureIdx = FromString<ui32>(tokens[0]);
 
-        *border = FromString<float>(tokens[1]);
+        // OutputFeatureBorders writes these for splits at the limits of float32.
+        if (tokens[1] == "-inf") {
+            *border = -std::numeric_limits<float>::infinity();
+        } else if (tokens[1] == "inf") {
+            *border = std::numeric_limits<float>::infinity();
+        } else {
+            *border = FromString<float>(tokens[1]);
+        }
 
         *nanMode = Nothing();
         if (tokens.ysize() == 3) {

@@ -50,6 +50,22 @@ Y_UNIT_TEST_SUITE(BordersIo) {
         }
     }
 
+    Y_UNIT_TEST(InfiniteBordersRoundTrip) {
+        const TFeaturesLayout featuresLayout(ui32(1), {}, {}, {}, {});
+        const TFloatFeatureIdx feature(0);
+        const float infinity = std::numeric_limits<float>::infinity();
+        TQuantizedFeaturesInfo original(featuresLayout, {}, NCatboostOptions::TBinarizationOptions());
+        original.SetBorders(feature, {-infinity, 0.0f, infinity});
+        original.SetNanMode(feature, ENanMode::Max);
+
+        TTempFile bordersFile(MakeTempName());
+        SaveBordersAndNanModesToFileInMatrixnetFormat(bordersFile.Name(), original);
+        TQuantizedFeaturesInfo loaded(featuresLayout, {}, NCatboostOptions::TBinarizationOptions());
+        LoadBordersAndNanModesFromFromFileInMatrixnetFormat(bordersFile.Name(), &loaded);
+        UNIT_ASSERT_EQUAL(loaded.GetBorders(feature), original.GetBorders(feature));
+        UNIT_ASSERT_EQUAL(loaded.GetNanMode(feature), ENanMode::Max);
+    }
+
     Y_UNIT_TEST(Load) {
         TTempFile bordersFile(MakeTempName());
 
