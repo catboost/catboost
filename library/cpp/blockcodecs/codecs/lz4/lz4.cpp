@@ -32,13 +32,28 @@ namespace {
     };
 
     struct TLz4BestCompress {
-        inline size_t DoCompress(const TData& in, void* buf) const {
-            return LZ4_compress_HC(in.data(), (char*)buf, in.size(), LZ4_compressBound(in.size()), 0);
+        inline TLz4BestCompress() = default;
+
+        inline TLz4BestCompress(int level)
+            : Level(level)
+        {
         }
 
-        static inline TString CPrefix() {
-            return "hc";
+        inline size_t DoCompress(const TData& in, void* buf) const {
+            const int res = LZ4_compress_HC(in.data(), (char*)buf, in.size(), LZ4_compressBound(in.size()), Level);
+            if (res <= 0) {
+                ythrow TCompressError(res);
+            }
+
+            return res;
         }
+
+        inline TString CPrefix() {
+            return Level ? "hc" + ToString(Level) : "hc";
+        }
+
+        // 0 selects the default level of LZ4_compress_HC()
+        const int Level = 0;
     };
 
     struct TLz4FastDecompress {
@@ -106,6 +121,10 @@ namespace {
 
             RegisterCodec(MakeHolder<TLz4Codec<TLz4BestCompress, TLz4FastDecompress>>());
             RegisterCodec(MakeHolder<TLz4Codec<TLz4BestCompress, TLz4SafeDecompress>>());
+
+            for (int i = LZ4HC_CLEVEL_MIN; i <= LZ4HC_CLEVEL_MAX; ++i) {
+                RegisterCodec(MakeHolder<TLz4Codec<TLz4BestCompress, TLz4SafeDecompress>>(i));
+            }
 
             RegisterAlias("lz4-fast-safe", "lz4-fast14-safe");
             RegisterAlias("lz4-fast-fast", "lz4-fast14-fast");

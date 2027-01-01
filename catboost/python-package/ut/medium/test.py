@@ -230,7 +230,7 @@ sparse_matrix_types = [
     scipy.sparse.lil_matrix
 ]
 
-label_types = ['consecutive_integers', 'nonconsecutive_integers', 'string', 'float']
+CLASS_LABEL_TYPES = ['consecutive_integers', 'nonconsecutive_integers', 'string', 'float']
 
 
 model_diff_tool = binary_path("catboost/tools/model_comparator/model_comparator")
@@ -1853,11 +1853,12 @@ def test_onnx_export_rejects_multioutput_regression(task_type, loss_function):
         model.save_model(test_output_path(OUTPUT_ONNX_MODEL_PATH), format='onnx')
 
 
-@pytest.mark.parametrize('class_count', [2, 3])
-def test_onnx_export_classifier_without_training_params(class_count):
+@pytest.mark.parametrize('classes', [['one', 'two'], ['one', 'two', 'three'], [-5, 12]])
+def test_onnx_export_classifier_without_training_params(classes):
     ort = pytest.importorskip('onnxruntime')
     features = np.arange(36, dtype=np.float32).reshape(-1, 1)
-    labels = np.array(['one', 'two', 'three'])[:class_count]
+    labels = np.array(classes)
+    class_count = len(classes)
     target = labels[np.arange(len(features)) % class_count]
     model = CatBoostClassifier(iterations=4, depth=2, verbose=False).fit(features, target)
     path = test_output_path('model.json')
@@ -1873,8 +1874,10 @@ def test_onnx_export_classifier_without_training_params(class_count):
     onnx_path = test_output_path(OUTPUT_ONNX_MODEL_PATH)
     restored.save_model(onnx_path, format='onnx')
     session = ort.InferenceSession(onnx_path, providers=['CPUExecutionProvider'])
-    predicted, _ = session.run(['label', 'probabilities'], {'features': features})
+    predicted, probabilities = session.run(['label', 'probabilities'], {'features': features})
     np.testing.assert_array_equal(predicted, model.predict(features).ravel())
+    np.testing.assert_allclose([[row[label] for label in model.classes_] for row in probabilities],
+                               model.predict_proba(features), atol=1e-6)
 
 
 @pytest.mark.parametrize('boost_from_average', [False, True])
@@ -10058,8 +10061,8 @@ def test_multiclass_train_on_constant_data(task_type):
 
 @pytest.mark.parametrize(
     'label_type',
-    label_types,
-    ids=['label_type=%s' % s for s in label_types]
+    CLASS_LABEL_TYPES,
+    ids=['label_type=%s' % s for s in CLASS_LABEL_TYPES]
 )
 @pytest.mark.parametrize(
     'loss_function',
@@ -10103,8 +10106,8 @@ def test_classes_attribute_binclass(label_type, loss_function):
 
 @pytest.mark.parametrize(
     'label_type',
-    label_types,
-    ids=['label_type=%s' % s for s in label_types]
+    CLASS_LABEL_TYPES,
+    ids=['label_type=%s' % s for s in CLASS_LABEL_TYPES]
 )
 def test_classes_attribute_multiclass(label_type):
     params = {'loss_function': 'MultiClass', 'iterations': 2}
@@ -11359,6 +11362,117 @@ def test_pool_bad_timestamp_data(desc):
     dataset = Pool(features, label=labels)
     with pytest.raises(Exception):
         dataset.set_timestamp(timestamp)
+
+
+LABEL_TYPES = ['list', 'numpy.ndarray', 'pandas.DataFrame', 'pandas.Series', 'polars.DataFrame', 'polars.Series']
+LABEL_ELEMENT_TYPES = ['boolean', 'int', 'float', 'string']
+
+
+@pytest.mark.parametrize(
+    'label_type',
+    LABEL_TYPES,
+    ids=[f'label_type={t}' for t in LABEL_TYPES]
+)
+@pytest.mark.parametrize(
+    'label_element_type',
+    LABEL_ELEMENT_TYPES,
+    ids=[f'label_element_type={t}' for t in LABEL_ELEMENT_TYPES]
+)
+@pytest.mark.parametrize(
+    'label_dim',
+    [1, 3],
+    ids=[f'label_dim={n}' for n in [1, 3]]
+)
+@pytest.mark.parametrize(
+    'objects_data_type',
+    ['raw', 'quantized'],
+    ids=[f'objects_data_type={dt}' for dt in ['raw', 'quantized']]
+)
+def test_pool_set_and_get_label(label_type, label_element_type, label_dim, objects_data_type):
+    if label_type.startswith('polars.'):
+        polars = pytest.importorskip("polars")
+
+    if label_element_type == 'boolean':
+        uniq_labels = [True, False]
+    elif label_element_type == 'int':
+        uniq_labels = [-1, 0, 5, 12, 77]
+    elif label_element_type == 'float':
+        uniq_labels = [-0.13, 0.0, 0.01, -2.55, 8.23e+5]
+    elif label_element_type == 'string':
+        uniq_labels = ['Class0', 'Class1', 'Class2']
+
+    n_samples = 50
+
+    label_columns = [[random.choice(tuple(uniq_labels)) for _ in range(n_samples)] for _ in range(label_dim)]
+    labels_as_numpy_array = np.array(label_columns).T if label_dim != 1 else np.array(label_columns[0])
+    if label_type == 'list':
+        labels = (
+            [[label_columns[col][row] for col in range(label_dim)] for row in range(n_samples)]
+            if label_dim != 1
+            else label_columns[0]
+        )
+    elif label_type == 'numpy.ndarray':
+        labels = labels_as_numpy_array
+    elif label_type == 'pandas.DataFrame':
+        labels = pd.DataFrame({f'label_{i}': label for i, label in enumerate(label_columns)})
+    elif label_type == 'pandas.Series':
+        if label_dim != 1:
+            pytest.skip('pandas.Series is for 1-d labels')
+        labels = pd.Series(label_columns[0])
+    elif label_type == 'polars.DataFrame':
+        labels = polars.DataFrame({f'label_{i}': label for i, label in enumerate(label_columns)})
+    elif label_type == 'polars.Series':
+        if label_dim != 1:
+            pytest.skip('polars.Series is for 1-d labels')
+        labels = polars.Series(label_columns[0])
+
+    features_size = (n_samples, 7)
+    prng = np.random.RandomState(seed=20181219)
+    features_data = np.round(prng.normal(size=features_size), decimals=3)
+
+    def compare_labels_with_canon(labels):
+        if label_element_type == 'float':
+            assert np.allclose(labels, labels_as_numpy_array)
+        else:
+            assert np.all(labels == labels_as_numpy_array)
+
+    pool_with_init_labels = Pool(features_data, label=labels)
+    if objects_data_type == 'quantized':
+        pool_with_init_labels.quantize()
+    compare_labels_with_canon(pool_with_init_labels.get_label())
+
+    pool_with_set_labels = Pool(features_data)
+    if objects_data_type == 'quantized':
+        pool_with_set_labels.quantize()
+    pool_with_set_labels.set_label(labels)
+    compare_labels_with_canon(pool_with_set_labels.get_label())
+    assert pool_with_init_labels == pool_with_set_labels
+
+    # check init labels overwrite
+    pool_with_init_labels.set_label(labels)
+    compare_labels_with_canon(pool_with_init_labels.get_label())
+
+    # check repeated set
+    pool_with_set_labels.set_label(labels)
+    compare_labels_with_canon(pool_with_set_labels.get_label())
+    assert pool_with_init_labels == pool_with_set_labels
+
+
+@pytest.mark.parametrize(
+    'objects_data_type',
+    ['raw', 'quantized'],
+    ids=[f'objects_data_type={dt}' for dt in ['raw', 'quantized']]
+)
+def test_pool_set_and_get_label_none(objects_data_type):
+    features_size = (50, 10)
+    prng = np.random.RandomState(seed=20181219)
+    features_data = np.round(prng.normal(size=features_size), decimals=3)
+    pool = Pool(features_data)
+    if objects_data_type == 'quantized':
+        pool.quantize()
+    assert pool.get_label() is None
+    with pytest.raises(CatBoostError):
+        pool.set_label(None)
 
 
 @pytest.mark.parametrize('train_final_model', [True, False])
@@ -12814,3 +12928,163 @@ def test_deepcopy_fit_predict_with_cat_features():
         model_copy.predict(df, prediction_type='Probability'),
         model_from_scratch.predict(df, prediction_type='Probability')
     )
+
+
+@pytest.mark.parametrize('features', ['numeric', 'categorical', 'mixed'])
+@pytest.mark.parametrize('label_kind', ['integer', 'string', 'boolean'])
+@pytest.mark.parametrize('threshold', [0., 0.2, 0.8, 0.9, 1.])
+def test_onnx_binary_probability_threshold(task_type, features, label_kind, threshold):
+    onnx = pytest.importorskip('onnx')
+    ort = pytest.importorskip('onnxruntime')
+    from catboost.utils import convert_to_onnx_object
+    rng = np.random.RandomState(42)
+    categories = rng.randint(0, 3, 80)
+    numbers = rng.randn(80).astype(np.float32)
+    positive = rng.rand(80) < (0.3 + 0.4 * (categories == 0))
+    labels = {'integer': [-7, 19], 'string': ['negative', 'positive'], 'boolean': [False, True]}[label_kind]
+    target = np.array(labels)[positive.astype(int)]
+    data = np.column_stack([categories.astype(str), numbers]).astype(object)
+    cat_indices = [0]
+    names = ['__catboost_output_0', 'number']  # exercise generated tensor-name collisions
+    if features == 'numeric':
+        data, cat_indices, names = numbers.reshape(-1, 1), [], ['number']
+    elif features == 'categorical':
+        data, names = data[:, :1], names[:1]
+    pool = Pool(data, target, cat_features=cat_indices, feature_names=names)
+    model = CatBoostClassifier(iterations=8, depth=3, learning_rate=0.3, one_hot_max_size=255,
+                               verbose=False, thread_count=2, task_type=task_type)
+    model.fit(pool)
+    model.set_scale_and_bias(1, 0.75)
+    model.set_probability_threshold(threshold)
+    proto = convert_to_onnx_object(model, data=pool)
+    onnx.checker.check_model(proto, full_check=True)
+    assert {op.domain: op.version for op in proto.opset_import} == {'': 9, 'ai.onnx.ml': 2}
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = 2
+    session = ort.InferenceSession(proto.SerializeToString(), options, providers=['CPUExecutionProvider'])
+    path = test_output_path('threshold.onnx')
+    model.save_model(path, format='onnx', pool=pool)
+    assert onnx.load(path) == proto
+    imported = CatBoostClassifier().load_model(path, format='onnx')
+    assert imported.get_probability_threshold() == threshold
+    np.testing.assert_array_equal(imported.classes_, model.classes_)
+    test_data = data[:12].copy()
+    if cat_indices:
+        test_data[0, 0] = 'unseen'
+    for batch in [test_data[:1], test_data[:7], test_data]:
+        feed = {}
+        for inp in session.get_inputs():
+            if inp.name in ('features', 'num_features'):
+                feed[inp.name] = batch[:, [i for i in range(batch.shape[1]) if i not in cat_indices]].astype(np.float32)
+            else:
+                index = names.index(inp.name)
+                feed[inp.name] = batch[:, index:index + 1].astype(str)
+        actual = session.run(None, feed)
+        np.testing.assert_array_equal(actual[0], model.predict(batch).ravel())
+        probabilities = [[row[label] for label in model.classes_] for row in actual[1]]
+        np.testing.assert_allclose(probabilities, model.predict_proba(batch), atol=2e-6, rtol=2e-6)
+        # The existing importer follows exported numerical-then-categorical order.
+        imported_pool = Pool(np.column_stack([feed[inp.name] for inp in session.get_inputs()]),
+                             cat_features=imported.get_cat_feature_indices())
+        np.testing.assert_array_equal(imported.predict(imported_pool).ravel(), actual[0])
+        np.testing.assert_allclose(imported.predict_proba(imported_pool), model.predict_proba(batch), atol=2e-6, rtol=2e-6)
+    empty = session.run(None, {name: value[:0] for name, value in feed.items()})
+    assert empty[0].shape == (0,)
+    assert empty[1] == []
+
+
+@pytest.mark.parametrize('threshold', [0., 1., np.nextafter(0., 1.), np.nextafter(1., 0.), 1 / (1 + np.exp(-0.1))])
+@pytest.mark.parametrize('execution_provider', ['CPUExecutionProvider', 'CUDAExecutionProvider'])
+def test_onnx_binary_threshold_extreme_scores(threshold, execution_provider):
+    onnx = pytest.importorskip('onnx')
+    ort = pytest.importorskip('onnxruntime')
+    from catboost.utils import convert_to_onnx_object
+    if execution_provider not in ort.get_available_providers():
+        pytest.skip(execution_provider + ' is unavailable')
+    model = CatBoostClassifier(iterations=1, depth=1, verbose=False, thread_count=2)
+    model.fit([[0], [1], [0], [1]], [0, 1, 0, 1])
+    path = test_output_path('threshold.json')
+    model.save_model(path, format='json')
+    with open(path) as src:
+        model_json = json.load(src)
+    model_json['scale_and_bias'] = [1., [0.]]
+    # float32(0.1) is greater than the double logit threshold, but would tie
+    # with a threshold rounded to float32. Large margins also saturate sigmoid.
+    for leaf_values in [[-1000., 1000.], [float(np.float32(0.1))] * 2]:
+        model_json['oblivious_trees'][0]['leaf_values'] = leaf_values
+        with open(path, 'w') as out:
+            json.dump(model_json, out)
+        model.load_model(path, format='json')
+        model.set_probability_threshold(float(threshold))
+        proto = convert_to_onnx_object(model)
+        onnx.checker.check_model(proto)
+        options = ort.SessionOptions()
+        options.intra_op_num_threads = 2
+        providers = [execution_provider] if execution_provider == 'CPUExecutionProvider' else [execution_provider, 'CPUExecutionProvider']
+        session = ort.InferenceSession(proto.SerializeToString(), options, providers=providers)
+        assert session.get_providers()[0] == execution_provider
+        data = np.array([[0], [1]], dtype=np.float32)
+        np.testing.assert_array_equal(session.run(['label'], {'features': data})[0], model.predict(data).ravel())
+
+
+@pytest.mark.parametrize('classes', [[0, 1], [-5, 12], [12, -5]])
+def test_onnx_binary_threshold_summed_classifier(classes):
+    onnx = pytest.importorskip('onnx')
+    ort = pytest.importorskip('onnxruntime')
+    from catboost.utils import convert_to_onnx_object
+
+    data = np.array([[0], [1], [0], [1]], dtype=np.float32)
+    base = CatBoostClassifier(iterations=1, depth=1, verbose=False, thread_count=1, class_names=classes)
+    base.fit(data, classes * 2)
+    model = to_classifier(sum_models([base, base]))
+    for threshold in (0.5, 0.9, None):
+        model.set_probability_threshold(threshold)
+        proto = convert_to_onnx_object(model)
+        onnx.checker.check_model(proto, full_check=True)
+        session = ort.InferenceSession(proto.SerializeToString(), providers=['CPUExecutionProvider'])
+        assert [output.name for output in session.get_outputs()] == ['label', 'probabilities']
+        labels, probabilities = session.run(None, {'features': data})
+        np.testing.assert_array_equal(labels, model.predict(data))
+        np.testing.assert_allclose([[row[label] for label in model.classes_] for row in probabilities],
+                                   model.predict_proba(data), atol=1e-6)
+
+
+def test_onnx_binary_threshold_rounded_margin():
+    onnx = pytest.importorskip('onnx')
+    ort = pytest.importorskip('onnxruntime')
+    from catboost.utils import convert_to_onnx_object
+
+    data = np.array([[0], [1], [0], [1]], dtype=np.float32)
+    model = CatBoostClassifier(iterations=1, depth=1, verbose=False, thread_count=1).fit(data, [0, 1, 0, 1])
+    # The second leaf rounds up to the next float after 1 when exported.
+    model.set_leaf_values(np.array([1.0, 1.0 + 3 * 2**-25]))
+    threshold = float(model.predict_proba(data)[1, 1])
+    model.set_probability_threshold(threshold)
+
+    proto = convert_to_onnx_object(model)
+    tree = next(node for node in proto.graph.node if node.op_type == 'TreeEnsembleRegressor')
+    margin_name = tree.output[0]
+    proto.graph.output.append(onnx.helper.make_tensor_value_info(margin_name, onnx.TensorProto.FLOAT, [None, 1]))
+    session = ort.InferenceSession(proto.SerializeToString(), providers=['CPUExecutionProvider'])
+    labels, margins = session.run(['label', margin_name], {'features': data})
+    logit_threshold = np.log(threshold / (1. - threshold))
+    np.testing.assert_array_equal(labels, margins.ravel().astype(np.float64) > logit_threshold)
+    np.testing.assert_array_equal(labels, [0, 1, 0, 1])
+
+
+def test_onnx_binary_threshold_default_graph_unchanged():
+    from catboost.utils import convert_to_onnx_object
+    pytest.importorskip('onnx')
+    model = CatBoostClassifier(iterations=3, verbose=False, thread_count=2).fit([[0], [1], [2], [3]], [0, 1, 0, 1])
+    original = convert_to_onnx_object(model)
+    model.set_probability_threshold(0.9)
+    assert convert_to_onnx_object(model).graph != original.graph
+    model.set_probability_threshold(0.5)
+    explicit_default = convert_to_onnx_object(model)
+    assert explicit_default.graph == original.graph
+    assert explicit_default.opset_import == original.opset_import
+    model.set_probability_threshold(None)
+    reset = convert_to_onnx_object(model)
+    assert reset.graph == original.graph
+    assert reset.opset_import == original.opset_import
+    assert {p.key: p.value for p in reset.metadata_props} == {p.key: p.value for p in original.metadata_props}

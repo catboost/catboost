@@ -182,7 +182,7 @@ private:
     void OnContentEnd();
     void FlushChunk();
 
-    void ApplyHeaderLine(const TStringBuf& name, const TStringBuf& val);
+    void ApplyHeaderLine(TStringBuf name, TStringBuf val);
 
     typedef bool (THttpParser::*TParser)();
 

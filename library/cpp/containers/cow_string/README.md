@@ -1,6 +1,6 @@
 ## Copy-on-Write based string implementation
 
-Drop in replacement for TSring in the code which deeply relies on COW-semantic.
+Drop in replacement for TString in the code which deeply relies on COW-semantic.
 
  * `#include <library/cpp/containers/cow_string/cow_string.h>` main header of the library with the COW-string class itself
  * `#include <library/cpp/containers/cow_string/reverse.h>` in-place strings reverse implementation

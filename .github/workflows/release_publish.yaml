@@ -120,7 +120,7 @@ jobs:
       - name: Download python package dists
         uses: actions/download-artifact@v8
         with:
-          pattern: catboost-python-package-dist-*
+          pattern: "catboost-python-package-dist-!(*cp39-cp39*|*cp310-cp310*)"
           merge-multiple: true
           path: dist/
           github-token: ${{ secrets.GITHUB_TOKEN }}
@@ -276,7 +276,9 @@ jobs:
       - name: Set up Maven Central Repository
         uses: actions/setup-java@v6
         with:
-          java-version: '8'
+          java-version: |
+            17
+            8
           distribution: 'temurin'
           cache: 'maven'
           cache-dependency-path: |

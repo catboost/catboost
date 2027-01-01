@@ -661,6 +661,33 @@ static inline TDuration PollStep(const TInstant& deadLine, const TInstant& now) 
     return Min(deadLine - now, TDuration::Seconds(1000));
 }
 
+/// Check the interrupt before inspecting SO_ERROR, even if both sockets are ready.
+static inline void CheckConnectPoll(ssize_t ready, const pollfd& interrupt) {
+    if (ready < 0) {
+        ythrow TSystemError(-static_cast<int>(ready)) << "can not connect";
+    }
+    if (interrupt.fd == INVALID_SOCKET) {
+        return;
+    }
+    if (interrupt.revents & POLLNVAL) {
+#if defined(_win_)
+        ythrow TSystemError(ENOTSOCK) << "invalid connect interrupt socket";
+#else
+        ythrow TSystemError(EBADF) << "invalid connect interrupt socket";
+#endif
+    }
+    if (interrupt.revents) {
+        ythrow TSystemError(ECANCELED) << "connect interrupted";
+    }
+}
+
+/// Wait for a non-blocking connect and an optional interruption in the same poll.
+static inline void WaitForConnect(SOCKET socket, SOCKET interruptSocket, const TInstant& deadline) {
+    pollfd fds[] = {{socket, POLLOUT, 0}, {interruptSocket, POLLIN, 0}};
+    const ssize_t ready = PollD(fds, interruptSocket == INVALID_SOCKET ? 1 : 2, deadline);
+    CheckConnectPoll(ready, fds[1]);
+}
+
 template <class TBase>
 class TGenericPoller: public TBase {
 public:
