@@ -41,3 +41,28 @@ Y_UNIT_TEST_SUITE(MultiQuantileDerivativesTest) {
         UNIT_ASSERT_DOUBLES_EQUAL(der[2], -0.25, 1e-6);
     }
 }
+
+Y_UNIT_TEST_SUITE(RMSPEDerivativesTest) {
+    Y_UNIT_TEST(SmallTargetsAreClippedLikeInMetric) {
+        const TVector<double> approx = {1, 1, 1, 1, 1, 0, 0};
+        const TVector<float> target = {0, 0.5, -0.5, 2, -2, 0.5, 1};
+        TVector<TDers> ders(approx.size());
+
+        TRMSPEError(/*isExpApprox*/false).CalcDersRange(
+            /*start*/0,
+            /*count*/approx.size(),
+            /*calcThirdDer*/false,
+            approx.data(),
+            /*approxDeltas*/nullptr,
+            target.data(),
+            /*weights*/nullptr,
+            ders.data());
+
+        const TVector<double> expectedDer1 = {-1, -0.5, -1.5, 0.25, -0.75, 0.5, 1};
+        const TVector<double> expectedDer2 = {-1, -1, -1, -0.25, -0.25, -1, -1};
+        for (size_t i = 0; i < approx.size(); ++i) {
+            UNIT_ASSERT_DOUBLES_EQUAL(ders[i].Der1, expectedDer1[i], 1e-6);
+            UNIT_ASSERT_DOUBLES_EQUAL(ders[i].Der2, expectedDer2[i], 1e-6);
+        }
+    }
+}
