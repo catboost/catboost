@@ -11200,6 +11200,86 @@ def test_callbacks_metrics():
               eval_set=[validation_0, validation_1])
 
 
+def test_callbacks_before_after_training_and_before_iteration():
+    np.random.seed(0)
+    train_data = np.random.randint(0, 100, size=(100, 5))
+    train_labels = np.random.randint(0, 2, size=100)
+    events = []
+
+    class RecordingCallback:
+        def before_training(self, model):
+            events.append(('before_training', model))
+
+        def before_iteration(self, info):
+            events.append(('before_iteration', info.iteration,
+                           len(info.metrics.get('learn', {}).get('Logloss', []))))
+            return True
+
+        def after_iteration(self, info):
+            events.append(('after_iteration', info.iteration))
+            return True
+
+        def after_training(self, model):
+            events.append(('after_training', model))
+
+    model = CatBoostClassifier(iterations=3, loss_function='Logloss')
+    model.fit(train_data, train_labels, callbacks=[RecordingCallback()])
+
+    assert events[0] == ('before_training', model)
+    assert events[-1] == ('after_training', model)
+    assert [e for e in events if e[0] == 'before_iteration'] == [
+        ('before_iteration', 1, 0),
+        ('before_iteration', 2, 1),
+        ('before_iteration', 3, 2),
+    ]
+    assert [e for e in events if e[0] == 'after_iteration'] == [
+        ('after_iteration', 1),
+        ('after_iteration', 2),
+        ('after_iteration', 3),
+    ]
+
+
+def test_callbacks_before_iteration_early_stop():
+    np.random.seed(0)
+    train_data = np.random.randint(0, 100, size=(100, 5))
+    train_labels = np.random.randint(0, 2, size=100)
+
+    class StopBeforeIteration:
+        def __init__(self, stop_iteration):
+            self._stop_iteration = stop_iteration
+
+        def before_iteration(self, info):
+            return info.iteration != self._stop_iteration
+
+    model = CatBoostClassifier(iterations=10, loss_function='Logloss')
+    model.fit(train_data, train_labels, callbacks=[StopBeforeIteration(6)])
+
+    assert len(model.get_evals_result()['learn']['Logloss']) == 5
+
+
+def test_callbacks_partial_hooks_and_invalid_callback():
+    np.random.seed(0)
+    train_data = np.random.randint(0, 100, size=(100, 5))
+    train_labels = np.random.randint(0, 2, size=100)
+    seen = []
+
+    class AfterTrainingOnly:
+        def after_training(self, model):
+            seen.append(model.tree_count_)
+
+    model = CatBoostClassifier(iterations=2, loss_function='Logloss')
+    model.fit(train_data, train_labels, callbacks=[AfterTrainingOnly()])
+    assert seen == [2]
+
+    class NoHooks:
+        pass
+
+    with pytest.raises(CatBoostError):
+        CatBoostClassifier(iterations=2).fit(
+            train_data, train_labels, callbacks=[NoHooks()]
+        )
+
+
 def test_fit_cat_features_type():
     X = pd.DataFrame(
         data=np.random.randint(0, 100, size=(100, 5)),

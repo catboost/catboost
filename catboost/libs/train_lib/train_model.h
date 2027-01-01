@@ -60,10 +60,11 @@ struct TTrainModelInternalOptions {
 };
 
 struct TCustomCallbackDescriptor {
-    using TAfterIteration = bool (*)(const TMetricsAndTimeLeftHistory& history, void* customData);
+    using TIterationCallback = bool (*)(const TMetricsAndTimeLeftHistory& history, void* customData);
 
     void* CustomData = nullptr;
-    TAfterIteration AfterIterationFunc = nullptr;
+    TIterationCallback BeforeIterationFunc = nullptr;
+    TIterationCallback AfterIterationFunc = nullptr;
 };
 
 class ITrainingCallbacks {
@@ -82,6 +83,9 @@ public:
 
 class ICustomCallbacks {
 public:
+    virtual bool BeforeIteration(const TMetricsAndTimeLeftHistory& /*history*/) {
+        return true;
+    }
     virtual bool AfterIteration(const TMetricsAndTimeLeftHistory& /*history*/) = 0;
     virtual ~ICustomCallbacks() = default;
 };
@@ -89,6 +93,7 @@ public:
 class TCustomCallbacks : public ICustomCallbacks {
 public:
     explicit TCustomCallbacks(TMaybe<TCustomCallbackDescriptor> callbackDescriptor);
+    bool BeforeIteration(const TMetricsAndTimeLeftHistory& history) override;
     bool AfterIteration(const TMetricsAndTimeLeftHistory& history) override;
 private:
     const TMaybe<TCustomCallbackDescriptor> CallbackDescriptor;

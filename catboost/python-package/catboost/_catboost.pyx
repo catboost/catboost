@@ -804,6 +804,11 @@ cdef extern from "catboost/libs/train_lib/train_model.h":
     cdef cppclass TCustomCallbackDescriptor:
         void* CustomData
 
+        bool_t (*BeforeIterationFunc)(
+            const TMetricsAndTimeLeftHistory& history,
+            void *customData
+        ) with gil
+
         bool_t (*AfterIterationFunc)(
             const TMetricsAndTimeLeftHistory& history,
             void *customData
@@ -1348,6 +1353,27 @@ cdef double _MetricGetFinalError(const TMetricHolder& error, void *customData) n
     cdef metricObject = <object>customData
     try:
         return metricObject.get_final_error(error.Stats[0], error.Stats[1])
+    except:
+        errorMessage = to_arcadia_string(traceback.format_exc())
+        with nogil:
+            ThrowCppExceptionWithMessage(errorMessage)
+
+cdef bool_t _CallbackBeforeIteration(
+        const TMetricsAndTimeLeftHistory& history,
+        void* customData
+    ) noexcept with gil:
+    cdef callbackObject = <object>customData
+    if PY_MAJOR_VERSION >= 3:
+        info = types.SimpleNamespace()
+    else:
+        from argparse import Namespace
+        info = Namespace()
+    # Number of the iteration that is about to start (starts from 1);
+    # metrics contain values for the completed iterations only.
+    info.iteration = history.LearnMetricsHistory.size() + 1
+    info.metrics = _get_metrics_evals_pydict(history)
+    try:
+        return callbackObject.before_iteration(info)
     except:
         errorMessage = to_arcadia_string(traceback.format_exc())
         with nogil:
@@ -1937,6 +1963,7 @@ cdef TCustomMetricDescriptor _BuildCustomMetricDescriptor(object metricObject) e
 cdef TCustomCallbackDescriptor _BuildCustomCallbackDescriptor(object callbackObject) except *:
     cdef TCustomCallbackDescriptor descriptor
     descriptor.CustomData = <void*>callbackObject
+    descriptor.BeforeIterationFunc = &_CallbackBeforeIteration
     descriptor.AfterIterationFunc = &_CallbackAfterIteration
     return descriptor
 
