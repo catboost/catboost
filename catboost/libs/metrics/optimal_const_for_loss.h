@@ -102,15 +102,18 @@ namespace NCB {
         return q;
     }
 
+    // labels: pass them when target holds residuals, the relative losses are normalized by the labels
     inline float CalculateOptimalConstApproxForMAPE(
         TConstArrayRef<float> target,
-        TConstArrayRef<float> weights
+        TConstArrayRef<float> weights,
+        TConstArrayRef<float> labels = {}
     ) {
+        const TConstArrayRef<float> normalizers = labels.empty() ? target : labels;
         TVector<float> weightsWithTarget = weights.empty()
             ? TVector<float>(target.size(), 1.0)
             : TVector<float>(weights.begin(), weights.end()); // espetrov: replace with dispatch by weights.empty()
         for (auto idx : xrange(target.size())) {
-            weightsWithTarget[idx] /= Max(1.0f, Abs(target[idx]));
+            weightsWithTarget[idx] /= Max(1.0f, Abs(normalizers[idx]));
         }
         return CalcSampleQuantile(target, weightsWithTarget, 0.5);
     }
@@ -156,22 +159,25 @@ namespace NCB {
     // based on reasoning from https://gist.github.com/andrey-khropov/b1435bad6e105c54da50d98a734cb3d5
     inline float CalculateOptimalConstApproxForRMSPE(
         TConstArrayRef<float> target,
-        TConstArrayRef<float> weights
+        TConstArrayRef<float> weights,
+        TConstArrayRef<float> labels = {}
     ) {
+        const TConstArrayRef<float> normalizers = labels.empty() ? target : labels;
         if (target.empty()) {
             return 0.0;
         }
 
         Y_ASSERT(weights.empty() || (target.size() == weights.size()));
 
-        float numenatorSum = 0.0;
-        float denominatorSum = 0.0;
+        // double: in float, small increments are rounded away on large leaves
+        double numenatorSum = 0.0;
+        double denominatorSum = 0.0;
 
         for (auto idx : xrange(target.size())) {
-            float targetAdj = Max(1.0f, Abs(target[idx]));
+            float targetAdj = Max(1.0f, Abs(normalizers[idx]));
             float weight = weights.empty() ? 1.0f : weights[idx]; // TODO: replace with dispatch by weights.empty()
-            numenatorSum += (weight * target[idx] / (targetAdj * targetAdj));
-            denominatorSum += (weight / (targetAdj * targetAdj));
+            numenatorSum += static_cast<double>(weight) * target[idx] / targetAdj / targetAdj;
+            denominatorSum += static_cast<double>(weight) / targetAdj / targetAdj;
         }
         return numenatorSum / denominatorSum;
     }
@@ -180,7 +186,8 @@ namespace NCB {
     inline TMaybe<double> CalcOneDimensionalOptimumConstApprox(
         const NCatboostOptions::TLossDescription& lossDescription,
         TConstArrayRef<float> target,
-        TConstArrayRef<float> weights
+        TConstArrayRef<float> weights,
+        TConstArrayRef<float> labels = {}
     ) {
         // TODO(ilyzhin): refactor it (https://a.yandex-team.ru/review/969134/details#comment-1471301)
         auto lossFunction = lossDescription.GetLossFunction();
@@ -204,9 +211,9 @@ namespace NCB {
                 return CalculateWeightedTargetQuantile(target, weights, alpha, delta);
             }
             case ELossFunction::MAPE:
-                return CalculateOptimalConstApproxForMAPE(target, weights);
+                return CalculateOptimalConstApproxForMAPE(target, weights, labels);
             case ELossFunction::RMSPE:
-                return CalculateOptimalConstApproxForRMSPE(target, weights);
+                return CalculateOptimalConstApproxForRMSPE(target, weights, labels);
             case ELossFunction::LogCosh: {
                 return CalculateOptimalConstApproxForLogCosh(target, weights);
             }
