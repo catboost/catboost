@@ -1850,9 +1850,6 @@ def test_onnx_export(problem_type, boost_from_average):
     ]
 )
 def test_onnx_import(problem_type, boost_from_average):
-    if (problem_type == 'binclass') and boost_from_average:
-        pytest.xfail('CatBoost does not support importing classification onnx models with bias')
-
     if problem_type == 'binclass':
         loss_function = 'Logloss'
         train_path = TRAIN_FILE
@@ -1925,10 +1922,80 @@ def test_onnx_import(problem_type, boost_from_average):
         )
     else:
         loaded_pred = onnx_loaded_model.predict(test_pool, prediction_type=prediction_type)
-        if problem_type == 'binclass':
-            # TODO(akhropov): remove when MLTOOLS-4924 is fixed
-            loaded_pred = np.array([value[0] for value in loaded_pred])
         assert np.all(canon_pred == loaded_pred)
+        assert np.allclose(
+            model.predict(test_pool, prediction_type='Probability'),
+            onnx_loaded_model.predict(test_pool, prediction_type='Probability'),
+            atol=1e-4,
+        )
+
+
+@pytest.mark.parametrize('bias', [-1.5, 0.0, 1.5])
+def test_onnx_binary_probabilities_with_bias(task_type, bias):
+    onnxruntime = pytest.importorskip('onnxruntime')
+    features = np.arange(32, dtype=np.float32).reshape(-1, 1)
+    labels = np.where(features[:, 0] % 3 == 0, 'yes', 'no')
+    model = CatBoostClassifier(iterations=5, depth=2, task_type=task_type, verbose=False).fit(features, labels)
+    model.set_scale_and_bias(1.0, bias)
+    path = test_output_path(OUTPUT_ONNX_MODEL_PATH)
+    model.save_model(path, format='onnx')
+    session = onnxruntime.InferenceSession(path, providers=['CPUExecutionProvider'])
+    probabilities = session.run(['probabilities'], {'features': features})[0]
+    assert np.allclose(
+        [[row[label] for label in model.classes_] for row in probabilities],
+        model.predict_proba(features), atol=1e-6,
+    )
+    imported = CatBoostClassifier().load_model(path, format='onnx')
+    assert np.allclose(imported.predict_proba(features), model.predict_proba(features), atol=1e-6)
+    assert np.allclose(
+        imported.predict(features, prediction_type='RawFormulaVal'),
+        model.predict(features, prediction_type='RawFormulaVal'), atol=1e-6,
+    )
+
+
+@pytest.mark.parametrize('leaf,bias', [(1e8, 1.), (1., 1e-8)])
+def test_onnx_binary_bias_after_tree_sum(leaf, bias):
+    onnx = pytest.importorskip('onnx')
+    ort = pytest.importorskip('onnxruntime')
+    features = np.arange(8, dtype=np.float32).reshape(-1, 1)
+    model = CatBoostClassifier(iterations=2, depth=1, verbose=False).fit(features, [0] * 4 + [1] * 4)
+    model.set_leaf_values(np.array([leaf, leaf, -leaf, -leaf]))
+    model.set_scale_and_bias(1., bias)
+    path = test_output_path(OUTPUT_ONNX_MODEL_PATH)
+    model.save_model(path, format='onnx')
+    onnx.checker.check_model(onnx.load(path), full_check=True)
+    session = ort.InferenceSession(path, providers=['CPUExecutionProvider'])
+    labels, probabilities = session.run(['label', 'probabilities'], {'features': features})
+    np.testing.assert_array_equal(labels, model.predict(features))
+    np.testing.assert_allclose([[row[0], row[1]] for row in probabilities], model.predict_proba(features), atol=1e-6)
+
+    imported = CatBoostClassifier().load_model(path, format='onnx')
+    assert imported.tree_count_ == model.tree_count_
+    np.testing.assert_allclose(imported.get_scale_and_bias(), model.get_scale_and_bias())
+    np.testing.assert_allclose(imported.predict(features, prediction_type='RawFormulaVal'),
+                               model.predict(features, prediction_type='RawFormulaVal'))
+    np.testing.assert_array_equal(imported.predict(features), labels)
+    np.testing.assert_allclose(imported.predict_proba(features), model.predict_proba(features), atol=1e-6)
+
+
+@pytest.mark.parametrize('bias', [-1.5, 0.0, 1.5])
+def test_onnx_import_binary_legacy_base_values(bias):
+    onnx = pytest.importorskip('onnx')
+    features = np.arange(32, dtype=np.float32).reshape(-1, 1)
+    model = CatBoostClassifier(iterations=5, depth=2, verbose=False).fit(features, (features[:, 0] % 3 == 0).astype(int))
+    model.set_scale_and_bias(1.0, 0.0)
+    path = test_output_path(OUTPUT_ONNX_MODEL_PATH)
+    model.save_model(path, format='onnx')
+    proto = onnx.load(path)
+    tree = next(node for node in proto.graph.node if node.op_type == 'TreeEnsembleClassifier')
+    tree.attribute.append(onnx.helper.make_attribute('base_values', [-bias, bias]))
+    onnx.checker.check_model(proto)
+    onnx.save(proto, path)
+    model.set_scale_and_bias(1.0, bias)
+    imported = CatBoostClassifier().load_model(path, format='onnx')
+    assert np.allclose(imported.predict_proba(features), model.predict_proba(features), atol=1e-6)
+    assert np.allclose(imported.predict(features, prediction_type='RawFormulaVal'),
+                       model.predict(features, prediction_type='RawFormulaVal'), atol=1e-6)
 
 
 @pytest.mark.parametrize('with_feature_names', [False, True], ids=['with_feature_names=False', 'with_feature_names=True'])
@@ -1955,7 +2022,6 @@ def test_onnx_export_with_categorical_features(task_type, with_feature_names, wi
     ], dtype=object)
     y = np.array([1.0, 2.0, 1.5, 2.5, 1.2, 2.2, 1.8, 2.8])
     if loss_function == 'Logloss':
-        # Keep this categorical-layout test independent of binary bias handling.
         y = (y >= 2.0).astype(int)
     elif loss_function == 'MultiClass':
         y = np.array([0, 2, 1, 2, 0, 2, 1, 2])
@@ -1989,6 +2055,8 @@ def test_onnx_export_with_categorical_features(task_type, with_feature_names, wi
         boost_from_average=boost_from_average
     )
     model.fit(train_pool)
+    if loss_function == 'Logloss' and boost_from_average:
+        model.set_scale_and_bias(1.0, 1.5)
 
     output_onnx_model_path = test_output_path(OUTPUT_ONNX_MODEL_PATH)
     export_parameters = {
@@ -2038,16 +2106,8 @@ def test_onnx_export_with_categorical_features(task_type, with_feature_names, wi
         imported_data = np.column_stack([feed[name] for name in input_names])
         imported_pool = Pool(imported_data, cat_features=imported_model.get_cat_feature_indices())
         if loss_function == 'Logloss':
-            # The existing importer can retain two opposite class scores. Check
-            # the categorical splits through the margin; probabilities are fixed separately.
             imported_raw = imported_model.predict(imported_pool, prediction_type='RawFormulaVal')
-            if imported_raw.ndim == 2:
-                assert imported_raw.shape[1] == 2
-                assert np.allclose(imported_raw[:, 0], -imported_raw[:, 1], atol=1e-4)
-                imported_raw = imported_raw[:, 1]
             assert np.allclose(model.predict(pool, prediction_type='RawFormulaVal'), imported_raw, atol=1e-4)
-            assert np.array_equal(model.predict(pool).flatten(), imported_model.predict(imported_pool).flatten())
-            continue
         if loss_function == 'RMSE':
             imported_pred = imported_model.predict(imported_pool)
         else:
@@ -2207,6 +2267,112 @@ def test_onnx_import_with_only_categorical_features():
     loaded_pred = loaded_model.predict(train_pool)
 
     assert np.allclose(cb_pred, loaded_pred, atol=1e-4)
+
+
+@pytest.mark.parametrize('order', ['reversed_pairs', 'interleaved_leaves', 'grouped_classes', 'split_votes'])
+def test_onnx_import_binary_class_weight_order(order):
+    onnx = pytest.importorskip('onnx')
+    onnxruntime = pytest.importorskip('onnxruntime')
+    features = np.arange(32, dtype=np.float32).reshape(-1, 1)
+    model = CatBoostClassifier(iterations=3, depth=1, verbose=False).fit(features, (features[:, 0] > 12).astype(int))
+    path = test_output_path(OUTPUT_ONNX_MODEL_PATH)
+    model.save_model(path, format='onnx')
+    proto = onnx.load(path)
+    tree = next(node for node in proto.graph.node if node.op_type == 'TreeEnsembleClassifier')
+    attributes = {attribute.name: attribute for attribute in tree.attribute}
+    row_count = len(attributes['class_ids'].ints)
+    if order == 'reversed_pairs':
+        indices = [index ^ 1 for index in range(row_count)]
+    elif order == 'interleaved_leaves':
+        indices = [offset + index for offset in range(0, row_count, 4) for index in (0, 3, 2, 1)]
+    elif order == 'split_votes':
+        indices = list(range(row_count)) * 2
+    else:
+        indices = list(range(0, row_count, 2)) + list(range(1, row_count, 2))
+    for name in ('class_treeids', 'class_nodeids', 'class_ids', 'class_weights'):
+        attribute = attributes[name]
+        values = attribute.floats if name == 'class_weights' else attribute.ints
+        reordered = [values[index] for index in indices]
+        if order == 'split_votes' and name == 'class_weights':
+            reordered = [weight * 0.5 for weight in reordered]
+        del values[:]
+        values.extend(reordered)
+    onnx.checker.check_model(proto)
+    onnx.save(proto, path)
+    imported = CatBoostClassifier().load_model(path, format='onnx')
+    session = onnxruntime.InferenceSession(path, providers=['CPUExecutionProvider'])
+    probabilities = session.run(['probabilities'], {'features': features})[0]
+    expected = [[row[label] for label in model.classes_] for row in probabilities]
+    assert np.allclose(imported.predict_proba(features), expected, atol=1e-6)
+    assert np.allclose(imported.predict_proba(features), model.predict_proba(features), atol=1e-6)
+
+
+def test_onnx_import_binary_asymmetric_votes():
+    onnx = pytest.importorskip('onnx')
+    ort = pytest.importorskip('onnxruntime')
+    features = np.array([[0.], [1.], [0.], [1.]], dtype=np.float32)
+    model = CatBoostClassifier(iterations=1, depth=1, verbose=False).fit(features, [0, 1, 0, 1])
+    model.set_leaf_values(np.array([0.3, -0.3]))
+    path = test_output_path(OUTPUT_ONNX_MODEL_PATH)
+    model.save_model(path, format='onnx')
+    proto = onnx.load(path)
+    del proto.metadata_props[:]
+    tree = next(node for node in proto.graph.node if node.op_type == 'TreeEnsembleClassifier')
+    attrs = {attr.name: attr for attr in tree.attribute}
+    attrs['class_treeids'].ints[:] = [0] * 6
+    attrs['class_nodeids'].ints[:] = [1, 1, 1, 2, 2, 2]
+    attrs['class_ids'].ints[:] = [0, 1, 1, 0, 1, 1]
+    attrs['class_weights'].floats[:] = [-0.3, 0.1, 0.2, 0.3, -0.1, -0.2]
+    onnx.checker.check_model(proto)
+    onnx.save(proto, path)
+    imported = CatBoostClassifier().load_model(path, format='onnx')
+    session = ort.InferenceSession(path, providers=['CPUExecutionProvider'])
+    probabilities = session.run(['probabilities'], {'features': features})[0]
+    np.testing.assert_allclose(imported.predict_proba(features), [[p[0], p[1]] for p in probabilities], atol=1e-6)
+    np.testing.assert_allclose(imported.predict(features, prediction_type='RawFormulaVal'),
+                               model.predict(features, prediction_type='RawFormulaVal'))
+
+
+@pytest.mark.parametrize('mutation, message', [
+    ('class_ids', 'class id'), ('class_weights', 'class weights'), ('base_values', 'base values'),
+    ('class_labels', 'two class labels'), ('infinite_weights', 'class weights'), ('infinite_bias', 'base values'),
+])
+def test_onnx_import_invalid_binary_scores(mutation, message):
+    onnx = pytest.importorskip('onnx')
+    features = np.arange(16, dtype=np.float32).reshape(-1, 1)
+    model = CatBoostClassifier(iterations=2, depth=1, verbose=False).fit(features, (features[:, 0] > 5).astype(int))
+    path = test_output_path(OUTPUT_ONNX_MODEL_PATH)
+    model.save_model(path, format='onnx')
+    proto = onnx.load(path)
+    tree = next(node for node in proto.graph.node if node.op_type == 'TreeEnsembleClassifier')
+    attributes = {attribute.name: attribute for attribute in tree.attribute}
+    if mutation == 'class_ids':
+        attributes[mutation].ints[0] = 2
+    elif mutation == 'class_weights':
+        attributes[mutation].floats[0] += 1.0
+    elif mutation == 'class_labels':
+        attributes['classlabels_int64s'].ints.append(2)
+    elif mutation == 'infinite_weights':
+        attributes['class_weights'].floats[:2] = [-np.inf, np.inf]
+    elif mutation == 'infinite_bias':
+        tree.attribute.append(onnx.helper.make_attribute('base_values', [-np.inf, np.inf]))
+    else:
+        tree.attribute.append(onnx.helper.make_attribute('base_values', [1.0, 1.0]))
+    onnx.save(proto, path)
+    with pytest.raises(CatBoostError, match=message):
+        CatBoostClassifier().load_model(path, format='onnx')
+
+
+def test_onnx_import_two_class_softmax():
+    features = np.arange(32, dtype=np.float32).reshape(-1, 1)
+    model = CatBoostClassifier(loss_function='MultiClass', iterations=3, depth=2, verbose=False)
+    model.fit(features, (features[:, 0] > 12).astype(int))
+    path = test_output_path(OUTPUT_ONNX_MODEL_PATH)
+    model.save_model(path, format='onnx')
+    imported = CatBoostClassifier().load_model(path, format='onnx')
+    assert np.allclose(imported.predict_proba(features), model.predict_proba(features), atol=1e-6)
+    assert np.allclose(imported.predict(features, prediction_type='RawFormulaVal'),
+                       model.predict(features, prediction_type='RawFormulaVal'), atol=1e-6)
 
 
 def test_onnx_export_lightgbm_import_catboost():
@@ -12857,3 +13023,163 @@ def test_deepcopy_fit_predict_with_cat_features():
         model_copy.predict(df, prediction_type='Probability'),
         model_from_scratch.predict(df, prediction_type='Probability')
     )
+
+
+@pytest.mark.parametrize('features', ['numeric', 'categorical', 'mixed'])
+@pytest.mark.parametrize('label_kind', ['integer', 'string', 'boolean'])
+@pytest.mark.parametrize('threshold', [0., 0.2, 0.8, 0.9, 1.])
+def test_onnx_binary_probability_threshold(task_type, features, label_kind, threshold):
+    onnx = pytest.importorskip('onnx')
+    ort = pytest.importorskip('onnxruntime')
+    from catboost.utils import convert_to_onnx_object
+    rng = np.random.RandomState(42)
+    categories = rng.randint(0, 3, 80)
+    numbers = rng.randn(80).astype(np.float32)
+    positive = rng.rand(80) < (0.3 + 0.4 * (categories == 0))
+    labels = {'integer': [-7, 19], 'string': ['negative', 'positive'], 'boolean': [False, True]}[label_kind]
+    target = np.array(labels)[positive.astype(int)]
+    data = np.column_stack([categories.astype(str), numbers]).astype(object)
+    cat_indices = [0]
+    names = ['__catboost_output_0', 'number']  # exercise generated tensor-name collisions
+    if features == 'numeric':
+        data, cat_indices, names = numbers.reshape(-1, 1), [], ['number']
+    elif features == 'categorical':
+        data, names = data[:, :1], names[:1]
+    pool = Pool(data, target, cat_features=cat_indices, feature_names=names)
+    model = CatBoostClassifier(iterations=8, depth=3, learning_rate=0.3, one_hot_max_size=255,
+                               verbose=False, thread_count=2, task_type=task_type)
+    model.fit(pool)
+    model.set_scale_and_bias(1, 0.75)
+    model.set_probability_threshold(threshold)
+    proto = convert_to_onnx_object(model, data=pool)
+    onnx.checker.check_model(proto, full_check=True)
+    assert {op.domain: op.version for op in proto.opset_import} == {'': 9, 'ai.onnx.ml': 2}
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = 2
+    session = ort.InferenceSession(proto.SerializeToString(), options, providers=['CPUExecutionProvider'])
+    path = test_output_path('threshold.onnx')
+    model.save_model(path, format='onnx', pool=pool)
+    assert onnx.load(path) == proto
+    imported = CatBoostClassifier().load_model(path, format='onnx')
+    assert imported.get_probability_threshold() == threshold
+    np.testing.assert_array_equal(imported.classes_, model.classes_)
+    test_data = data[:12].copy()
+    if cat_indices:
+        test_data[0, 0] = 'unseen'
+    for batch in [test_data[:1], test_data[:7], test_data]:
+        feed = {}
+        for inp in session.get_inputs():
+            if inp.name in ('features', 'num_features'):
+                feed[inp.name] = batch[:, [i for i in range(batch.shape[1]) if i not in cat_indices]].astype(np.float32)
+            else:
+                index = names.index(inp.name)
+                feed[inp.name] = batch[:, index:index + 1].astype(str)
+        actual = session.run(None, feed)
+        np.testing.assert_array_equal(actual[0], model.predict(batch).ravel())
+        probabilities = [[row[label] for label in model.classes_] for row in actual[1]]
+        np.testing.assert_allclose(probabilities, model.predict_proba(batch), atol=2e-6, rtol=2e-6)
+        # The existing importer follows exported numerical-then-categorical order.
+        imported_pool = Pool(np.column_stack([feed[inp.name] for inp in session.get_inputs()]),
+                             cat_features=imported.get_cat_feature_indices())
+        np.testing.assert_array_equal(imported.predict(imported_pool).ravel(), actual[0])
+        np.testing.assert_allclose(imported.predict_proba(imported_pool), model.predict_proba(batch), atol=2e-6, rtol=2e-6)
+    empty = session.run(None, {name: value[:0] for name, value in feed.items()})
+    assert empty[0].shape == (0,)
+    assert empty[1] == []
+
+
+@pytest.mark.parametrize('threshold', [0., 1., np.nextafter(0., 1.), np.nextafter(1., 0.), 1 / (1 + np.exp(-0.1))])
+@pytest.mark.parametrize('execution_provider', ['CPUExecutionProvider', 'CUDAExecutionProvider'])
+def test_onnx_binary_threshold_extreme_scores(threshold, execution_provider):
+    onnx = pytest.importorskip('onnx')
+    ort = pytest.importorskip('onnxruntime')
+    from catboost.utils import convert_to_onnx_object
+    if execution_provider not in ort.get_available_providers():
+        pytest.skip(execution_provider + ' is unavailable')
+    model = CatBoostClassifier(iterations=1, depth=1, verbose=False, thread_count=2)
+    model.fit([[0], [1], [0], [1]], [0, 1, 0, 1])
+    path = test_output_path('threshold.json')
+    model.save_model(path, format='json')
+    with open(path) as src:
+        model_json = json.load(src)
+    model_json['scale_and_bias'] = [1., [0.]]
+    # float32(0.1) is greater than the double logit threshold, but would tie
+    # with a threshold rounded to float32. Large margins also saturate sigmoid.
+    for leaf_values in [[-1000., 1000.], [float(np.float32(0.1))] * 2]:
+        model_json['oblivious_trees'][0]['leaf_values'] = leaf_values
+        with open(path, 'w') as out:
+            json.dump(model_json, out)
+        model.load_model(path, format='json')
+        model.set_probability_threshold(float(threshold))
+        proto = convert_to_onnx_object(model)
+        onnx.checker.check_model(proto)
+        options = ort.SessionOptions()
+        options.intra_op_num_threads = 2
+        providers = [execution_provider] if execution_provider == 'CPUExecutionProvider' else [execution_provider, 'CPUExecutionProvider']
+        session = ort.InferenceSession(proto.SerializeToString(), options, providers=providers)
+        assert session.get_providers()[0] == execution_provider
+        data = np.array([[0], [1]], dtype=np.float32)
+        np.testing.assert_array_equal(session.run(['label'], {'features': data})[0], model.predict(data).ravel())
+
+
+@pytest.mark.parametrize('classes', [[0, 1], [-5, 12], [12, -5]])
+def test_onnx_binary_threshold_summed_classifier(classes):
+    onnx = pytest.importorskip('onnx')
+    ort = pytest.importorskip('onnxruntime')
+    from catboost.utils import convert_to_onnx_object
+
+    data = np.array([[0], [1], [0], [1]], dtype=np.float32)
+    base = CatBoostClassifier(iterations=1, depth=1, verbose=False, thread_count=1, class_names=classes)
+    base.fit(data, classes * 2)
+    model = to_classifier(sum_models([base, base]))
+    for threshold in (0.5, 0.9, None):
+        model.set_probability_threshold(threshold)
+        proto = convert_to_onnx_object(model)
+        onnx.checker.check_model(proto, full_check=True)
+        session = ort.InferenceSession(proto.SerializeToString(), providers=['CPUExecutionProvider'])
+        assert [output.name for output in session.get_outputs()] == ['label', 'probabilities']
+        labels, probabilities = session.run(None, {'features': data})
+        np.testing.assert_array_equal(labels, model.predict(data))
+        np.testing.assert_allclose([[row[label] for label in model.classes_] for row in probabilities],
+                                   model.predict_proba(data), atol=1e-6)
+
+
+def test_onnx_binary_threshold_rounded_margin():
+    onnx = pytest.importorskip('onnx')
+    ort = pytest.importorskip('onnxruntime')
+    from catboost.utils import convert_to_onnx_object
+
+    data = np.array([[0], [1], [0], [1]], dtype=np.float32)
+    model = CatBoostClassifier(iterations=1, depth=1, verbose=False, thread_count=1).fit(data, [0, 1, 0, 1])
+    # The second leaf rounds up to the next float after 1 when exported.
+    model.set_leaf_values(np.array([1.0, 1.0 + 3 * 2**-25]))
+    threshold = float(model.predict_proba(data)[1, 1])
+    model.set_probability_threshold(threshold)
+
+    proto = convert_to_onnx_object(model)
+    tree = next(node for node in proto.graph.node if node.op_type == 'TreeEnsembleRegressor')
+    margin_name = tree.output[0]
+    proto.graph.output.append(onnx.helper.make_tensor_value_info(margin_name, onnx.TensorProto.FLOAT, [None, 1]))
+    session = ort.InferenceSession(proto.SerializeToString(), providers=['CPUExecutionProvider'])
+    labels, margins = session.run(['label', margin_name], {'features': data})
+    logit_threshold = np.log(threshold / (1. - threshold))
+    np.testing.assert_array_equal(labels, margins.ravel().astype(np.float64) > logit_threshold)
+    np.testing.assert_array_equal(labels, [0, 1, 0, 1])
+
+
+def test_onnx_binary_threshold_default_graph_unchanged():
+    from catboost.utils import convert_to_onnx_object
+    pytest.importorskip('onnx')
+    model = CatBoostClassifier(iterations=3, verbose=False, thread_count=2).fit([[0], [1], [2], [3]], [0, 1, 0, 1])
+    original = convert_to_onnx_object(model)
+    model.set_probability_threshold(0.9)
+    assert convert_to_onnx_object(model).graph != original.graph
+    model.set_probability_threshold(0.5)
+    explicit_default = convert_to_onnx_object(model)
+    assert explicit_default.graph == original.graph
+    assert explicit_default.opset_import == original.opset_import
+    model.set_probability_threshold(None)
+    reset = convert_to_onnx_object(model)
+    assert reset.graph == original.graph
+    assert reset.opset_import == original.opset_import
+    assert {p.key: p.value for p in reset.metadata_props} == {p.key: p.value for p in original.metadata_props}

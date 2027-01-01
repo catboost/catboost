@@ -337,6 +337,36 @@ Y_UNIT_TEST_SUITE(TestOnnxExport) {
         CheckPredictionsEqual(model, *data->ObjectsData, importedModel, *data->ObjectsData);
     }
 
+    Y_UNIT_TEST(TestBinaryProbabilityThresholdExportImport) {
+        const auto data = MakeDataProvider(
+            {CatColumn({"a", "a", "b", "b", "a", "b"})}, {0, 0, 1, 0, 0, 1});
+        const auto mapping = MergeCatFeaturesHashToString(*data->ObjectsData);
+        NJson::TJsonValue params;
+        params.InsertValue("loss_function", "Logloss");
+        NJson::TJsonValue classNames(NJson::JSON_ARRAY);
+        classNames.AppendValue(0);
+        classNames.AppendValue(1);
+        params.InsertValue("class_names", classNames);
+        auto model = TrainOnDataProvider(data, params);
+        model.SetScaleAndBias({1., {0.75}});
+        for (const TString threshold : {"0", "0.2", "0.9", "1"}) {
+            model.ModelInfo["binclass_probability_threshold"] = threshold;
+            onnx::ModelProto proto;
+            UNIT_ASSERT(proto.ParseFromString(ConvertTreeToOnnxProto(model, "", &mapping)));
+            onnx::checker::check_model(proto);
+            UNIT_ASSERT_VALUES_EQUAL(proto.opset_import_size(), 2);
+            for (const auto& opset : proto.opset_import()) {
+                UNIT_ASSERT_VALUES_EQUAL(opset.version(), opset.domain().empty() ? 9 : 2);
+            }
+            UNIT_ASSERT_VALUES_EQUAL(GetNode(proto, "Greater").input_size(), 2);
+            UNIT_ASSERT_VALUES_EQUAL(GetNode(proto, "TreeEnsembleRegressor").output_size(), 1);
+            const auto imported = ExportToOnnxAndImport(model, &mapping);
+            UNIT_ASSERT_VALUES_EQUAL(imported.GetBinClassProbabilityThreshold(), model.GetBinClassProbabilityThreshold());
+            UNIT_ASSERT_VALUES_EQUAL(imported.GetDimensionsCount(), 1);
+            CheckPredictionsEqual(model, *data->ObjectsData, imported, *data->ObjectsData);
+        }
+    }
+
     Y_UNIT_TEST(TestBinaryClassifierExportImport) {
         const auto data = MakeDataProvider(
             {CatColumn({"a", "a", "b", "b", "a", "b"})}, {0, 0, 1, 0, 0, 1});
@@ -354,22 +384,52 @@ Y_UNIT_TEST_SUITE(TestOnnxExport) {
                 model.SetScaleAndBias({1., {}});
             }
             const auto importedModel = ExportToOnnxAndImport(model, &mapping);
-            const auto originalPred = ApplyModelMulti(model, *data->ObjectsData);
-            auto importedPred = ApplyModelMulti(importedModel, *data->ObjectsData);
-            // The existing binary importer can retain the two opposite ONNX class scores.
-            // Compare the margin here; probability restoration is a separate ONNX fix.
-            if (importedPred.size() == 2) {
-                for (auto i : xrange(importedPred[0].size())) {
-                    UNIT_ASSERT_DOUBLES_EQUAL(importedPred[0][i], -importedPred[1][i], 1e-5);
-                }
-                importedPred.erase(importedPred.begin());
-            }
-            UNIT_ASSERT_VALUES_EQUAL(importedPred.size(), 1);
-            for (auto i : xrange(originalPred[0].size())) {
-                UNIT_ASSERT_DOUBLES_EQUAL(originalPred[0][i], importedPred[0][i], 1e-5);
-            }
-
+            UNIT_ASSERT_VALUES_EQUAL(importedModel.GetTreeCount(), model.GetTreeCount());
+            UNIT_ASSERT_DOUBLES_EQUAL(
+                importedModel.GetScaleAndBias().GetOneDimensionalBiasOrZero(),
+                model.GetScaleAndBias().GetOneDimensionalBiasOrZero(),
+                1e-6);
+            CheckPredictionsEqual(model, *data->ObjectsData, importedModel, *data->ObjectsData);
         }
+    }
+
+    Y_UNIT_TEST(TestImportBinaryLogisticSplitVotes) {
+        const auto data = MakeDataProvider({FloatColumn({0, 1, 2, 3, 4, 5})}, {0, 0, 0, 1, 1, 1});
+        NJson::TJsonValue params;
+        params.InsertValue("loss_function", "Logloss");
+        params["class_names"].AppendValue(0);
+        params["class_names"].AppendValue(1);
+        const auto model = TrainOnDataProvider(data, params);
+        onnx::ModelProto proto;
+        UNIT_ASSERT(proto.ParseFromString(ConvertTreeToOnnxProto(model, "", nullptr)));
+
+        auto& tree = GetNode(proto, "TreeEnsembleClassifier");
+        for (const auto* name : {"class_treeids", "class_nodeids", "class_ids"}) {
+            auto& attribute = GetAttribute(tree, name);
+            const auto ids = attribute.ints();
+            attribute.mutable_ints()->MergeFrom(ids);
+        }
+        auto& weights = GetAttribute(tree, "class_weights");
+        const auto originalWeights = weights.floats();
+        weights.clear_floats();
+        for (const float fraction : {0.25f, 0.75f}) {
+            for (const float weight : originalWeights) {
+                weights.add_floats(fraction * weight);
+            }
+        }
+        onnx::checker::check_model(proto);
+        TFullModel imported;
+        NOnnx::ConvertOnnxToCatboostModel(proto, &imported);
+        UNIT_ASSERT_VALUES_EQUAL(imported.GetDimensionsCount(), 1);
+        CheckPredictionsEqual(model, *data->ObjectsData, imported, *data->ObjectsData);
+
+        // Opposite sums outside the float32 range must not compare equal as infinities.
+        for (int offset : {0, originalWeights.size()}) {
+            weights.set_floats(offset, -std::numeric_limits<float>::max());
+            weights.set_floats(offset + 1, std::numeric_limits<float>::max());
+        }
+        UNIT_ASSERT_EXCEPTION_CONTAINS(
+            NOnnx::ConvertOnnxToCatboostModel(proto, &imported), TCatBoostException, "class weights");
     }
 
     Y_UNIT_TEST(TestMixedFeaturesModelExportImport) {
