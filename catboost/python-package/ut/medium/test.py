@@ -5268,6 +5268,21 @@ def test_shap_nonsymmetric_multirmse_additivity(grow_policy, shap_calc_type):
     check_shap_nonsymmetric_additivity('CPU', grow_policy, 'MultiRMSE', shap_calc_type)
 
 
+@pytest.mark.parametrize('grow_policy', NONSYMMETRIC)
+@pytest.mark.parametrize('shap_calc_type', ['Regular', 'Approximate'])
+def test_shap_nonsymmetric_single_leaf(grow_policy, shap_calc_type):
+    pool = Pool([[0], [1], [2]], [1, 2, 3])
+    model = CatBoostRegressor(
+        iterations=1, grow_policy=grow_policy, min_data_in_leaf=4,
+        bootstrap_type='No', verbose=False, thread_count=1,
+    ).fit(pool)
+    np.testing.assert_array_equal(model.get_tree_leaf_counts(), [1])
+    model.set_leaf_values(np.array([7.0]))
+    shap = model.get_feature_importance(pool, type='ShapValues', shap_calc_type=shap_calc_type)
+    np.testing.assert_array_equal(shap[:, 0], 0)
+    np.testing.assert_allclose(shap[:, -1], model.predict(pool), rtol=1e-12, atol=1e-12)
+
+
 @pytest.mark.parametrize('shap_calc_type', ['Regular', 'Approximate'])
 def test_shap_nonsymmetric_leaf_weight_scale(shap_calc_type):
     pool = Pool([[-1, 0], [1, 0], [1, 1], [1, 1], [1, 0]], [7, 3, 5, 5, 3])
