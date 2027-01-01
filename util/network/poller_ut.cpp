@@ -173,7 +173,8 @@ Y_UNIT_TEST_SUITE(TSocketPollerTest) {
             // hit end
             ClearLastSystemError();
             UNIT_ASSERT_VALUES_EQUAL(-1, recv(sockets[1], buf, 1, 0));
-            UNIT_ASSERT_VALUES_EQUAL(EAGAIN, LastSystemError());
+            const int error = LastSystemError();
+            UNIT_ASSERT_C(error == EAGAIN || error == EWOULDBLOCK, "recv error " << error);
 
             // restart after end (noop for epoll)
             poller.RestartReadWriteEdgeTriggered(sockets[1], (void*)17, true);

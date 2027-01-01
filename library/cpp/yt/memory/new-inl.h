@@ -73,7 +73,7 @@ public:
     }
 
 private:
-    const TDeleter Deleter_;
+    Y_NO_UNIQUE_ADDRESS const TDeleter Deleter_;
 };
 
 template <class T>

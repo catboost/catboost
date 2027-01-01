@@ -365,7 +365,8 @@ Y_UNIT_TEST_SUITE(TBlockCodecsTest) {
             "lz4-fast12-fast,lz4-fast12-safe,lz4-fast13-fast,lz4-fast13-safe,lz4-fast14-fast,lz4-fast14-safe,"
             "lz4-fast15-fast,lz4-fast15-safe,lz4-fast16-fast,lz4-fast16-safe,lz4-fast17-fast,lz4-fast17-safe,"
             "lz4-fast18-fast,lz4-fast18-safe,lz4-fast19-fast,lz4-fast19-safe,lz4-fast20-fast,lz4-fast20-safe,"
-            "lz4-hc-fast,lz4-hc-safe,lz4fast,lz4hc,"
+            "lz4-hc-fast,lz4-hc-safe,lz4-hc10-safe,lz4-hc11-safe,lz4-hc12-safe,lz4-hc2-safe,lz4-hc3-safe,lz4-hc4-safe,"
+            "lz4-hc5-safe,lz4-hc6-safe,lz4-hc7-safe,lz4-hc8-safe,lz4-hc9-safe,lz4fast,lz4hc,"
 
             "lzma,lzma-0,lzma-1,lzma-2,lzma-3,lzma-4,lzma-5,lzma-6,lzma-7,lzma-8,lzma-9,"
 
@@ -383,6 +384,11 @@ Y_UNIT_TEST_SUITE(TBlockCodecsTest) {
             "zstd08_19,zstd08_2,zstd08_20,zstd08_21,zstd08_22,zstd08_3,zstd08_4,zstd08_5,zstd08_6,zstd08_7,zstd08_8,"
             "zstd08_9,zstd_1,zstd_10,zstd_11,zstd_12,zstd_13,zstd_14,zstd_15,zstd_16,zstd_17,zstd_18,zstd_19,zstd_2,"
             "zstd_20,zstd_21,zstd_22,zstd_3,zstd_4,zstd_5,zstd_6,zstd_7,zstd_8,zstd_9,"
+
+            "zstd_ctx_1,zstd_ctx_10,zstd_ctx_11,zstd_ctx_12,zstd_ctx_13,zstd_ctx_14,zstd_ctx_15,zstd_ctx_16,zstd_ctx_17,"
+            "zstd_ctx_18,zstd_ctx_19,zstd_ctx_2,zstd_ctx_20,zstd_ctx_21,zstd_ctx_22,zstd_ctx_3,zstd_ctx_4,zstd_ctx_5,"
+            "zstd_ctx_6,zstd_ctx_7,zstd_ctx_8,zstd_ctx_9,"
+
             "zstd_fast_1,zstd_fast_2,zstd_fast_3,zstd_fast_4,zstd_fast_5,zstd_fast_6,zstd_fast_7";
 
         UNIT_ASSERT_VALUES_EQUAL(ALL_CODECS, JoinSeq(",", ListAllCodecs()));

@@ -311,6 +311,11 @@ public:
     TSocket(const TNetworkAddress& addr, const TDuration& timeOut);
     TSocket(const TNetworkAddress& addr, const TInstant& deadLine);
 
+    /// Keep the borrowed interrupt socket open until the constructor returns.
+    /// Data, EOF or a peer error on that socket takes priority over connect readiness
+    /// and throws TSystemError(ECANCELED) without consuming data. INVALID_SOCKET disables interruption.
+    TSocket(const TNetworkAddress& addr, const TInstant& deadLine, SOCKET interruptSocket);
+
     ~TSocket();
 
     template <class T>

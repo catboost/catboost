@@ -355,6 +355,10 @@ Y_UNIT_TEST_SUITE(TestOnnxExport) {
             onnx::ModelProto proto;
             UNIT_ASSERT(proto.ParseFromString(ConvertTreeToOnnxProto(model, "", &mapping)));
             onnx::checker::check_model(proto);
+            UNIT_ASSERT_VALUES_EQUAL(proto.opset_import_size(), 2);
+            for (const auto& opset : proto.opset_import()) {
+                UNIT_ASSERT_VALUES_EQUAL(opset.version(), opset.domain().empty() ? 9 : 2);
+            }
             UNIT_ASSERT_VALUES_EQUAL(GetNode(proto, "Greater").input_size(), 2);
             UNIT_ASSERT_VALUES_EQUAL(GetNode(proto, "TreeEnsembleRegressor").output_size(), 1);
             const auto imported = ExportToOnnxAndImport(model, &mapping);

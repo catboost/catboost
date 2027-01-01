@@ -174,6 +174,9 @@ enum ELanguage: unsigned {
     LANG_CKT = 157,         // Chukchi
     LANG_KPY = 158,         // Koryak
     LANG_TKR = 159,         // Tsakhur
+    LANG_KCA = 160,         // Khanty
+    LANG_ESS = 161,         // Central Siberian Yupik
+    LANG_STY = 162,         // Siberian Tatar
     LANG_MAX
 };
 

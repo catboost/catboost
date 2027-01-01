@@ -380,62 +380,74 @@ namespace NJsonWriter {
     }
 
     TValueContext TBuf::WriteJsonValue(const NJson::TJsonValue* v, bool sortKeys, EFloatToStringMode mode, int ndigits) {
-        using namespace NJson;
-        switch (v->GetType()) {
-            default:
-            case JSON_NULL:
-                WriteNull();
-                break;
-            case JSON_BOOLEAN:
-                WriteBool(v->GetBoolean());
-                break;
-            case JSON_DOUBLE:
-                WriteDouble(v->GetDouble(), mode, ndigits);
-                break;
-            case JSON_INTEGER:
-                WriteLongLong(v->GetInteger());
-                break;
-            case JSON_UINTEGER:
-                WriteULongLong(v->GetUInteger());
-                break;
-            case JSON_STRING:
-                WriteString(v->GetString());
-                break;
-            case JSON_ARRAY: {
-                BeginList();
-                const TJsonValue::TArray& arr = v->GetArray();
-                for (const auto& it : arr) {
-                    WriteJsonValue(&it, sortKeys, mode, ndigits);
-                }
-                EndList();
-                break;
+        struct TVisitor {
+            TBuf& Buf;
+            bool SortKeys;
+            EFloatToStringMode Mode;
+            int NDigits;
+
+            void operator()(NJson::TJsonValue::TUndefined) const {
+                Buf.WriteNull();
             }
-            case JSON_MAP: {
-                BeginObject();
-                const TJsonValue::TMapType& map = v->GetMap();
-                if (sortKeys) {
-                    const size_t oldsz = Keys.size();
-                    Keys.reserve(map.size() + oldsz);
+
+            void operator()(std::nullptr_t) const {
+                Buf.WriteNull();
+            }
+
+            void operator()(bool value) const {
+                Buf.WriteBool(value);
+            }
+
+            void operator()(long long value) const {
+                Buf.WriteLongLong(value);
+            }
+
+            void operator()(unsigned long long value) const {
+                Buf.WriteULongLong(value);
+            }
+
+            void operator()(double value) const {
+                Buf.WriteDouble(value, Mode, NDigits);
+            }
+
+            void operator()(const TString& value) const {
+                Buf.WriteString(value);
+            }
+
+            void operator()(const NJson::TJsonValue::TArray& arr) const {
+                Buf.BeginList();
+                for (const auto& it : arr) {
+                    Buf.WriteJsonValue(&it, SortKeys, Mode, NDigits);
+                }
+                Buf.EndList();
+            }
+
+            void operator()(const NJson::TJsonValue::TMapType& map) const {
+                Buf.BeginObject();
+                if (SortKeys) {
+                    const size_t oldsz = Buf.Keys.size();
+                    Buf.Keys.reserve(map.size() + oldsz);
                     for (const auto& it : map) {
-                        Keys.push_back(&(it.first));
+                        Buf.Keys.push_back(&(it.first));
                     }
-                    Sort(Keys.begin() + oldsz, Keys.end(), LessStrPtr);
-                    for (size_t i = oldsz, sz = Keys.size(); i < sz; ++i) {
-                        TJsonValue::TMapType::const_iterator kv = map.find(*Keys[i]);
-                        WriteKey(kv->first);
-                        WriteJsonValue(&kv->second, sortKeys, mode, ndigits);
+                    Sort(Buf.Keys.begin() + oldsz, Buf.Keys.end(), LessStrPtr);
+                    for (size_t i = oldsz, sz = Buf.Keys.size(); i < sz; ++i) {
+                        NJson::TJsonValue::TMapType::const_iterator kv = map.find(*Buf.Keys[i]);
+                        Buf.WriteKey(kv->first);
+                        Buf.WriteJsonValue(&kv->second, SortKeys, Mode, NDigits);
                     }
-                    Keys.resize(oldsz);
+                    Buf.Keys.resize(oldsz);
                 } else {
                     for (const auto& it : map) {
-                        WriteKey(it.first);
-                        WriteJsonValue(&it.second, sortKeys, mode, ndigits);
+                        Buf.WriteKey(it.first);
+                        Buf.WriteJsonValue(&it.second, SortKeys, Mode, NDigits);
                     }
                 }
-                EndObject();
-                break;
+                Buf.EndObject();
             }
-        }
+        };
+
+        v->Visit(TVisitor{*this, sortKeys, mode, ndigits});
         return TValueContext(*this);
     }
 

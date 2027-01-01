@@ -26,7 +26,7 @@ In order to build it some environment setup is necessary. Modern versions of Cat
      - `<VCVars>` is the version of Visual C++ toolset, e.g. `14.40`.
 
      Using the same toolset that has been used for building `libcatboostmodel` library mentioned above is recommended for consistency.
-    
+
 ### Building
 
 ```
@@ -53,16 +53,39 @@ The most convenient way to override the default value is to use [`CUDAARCHS` env
 
 1. Add a dependency to your Cargo.toml
 
-Build and link shared library:
 ```
 [dependencies]
 catboost = { git = "https://github.com/catboost/catboost" }
 ```
-Build and link static library:
+
+You can choose from linking to shared and static versions of the library by specifying `CATBOOSTMODEL_STATIC` and `CATBOOSTMODEL_DYNAMIC` environment variables.
+
+#### Dynamic linking
+
+It is the default setting.
+
+You can also explicitly set an environment variable `CATBOOSTMODEL_DYNAMIC=1` before running `cargo`.
+
+#### Static linking
+
+Set an environment variable `CATBOOSTMODEL_STATIC=1` before running `cargo`.
+
+Alternatively, you can enable static linking by adding `static-link` feature to `catboost` dependency in your `Cargo.toml` but this approach is less flexible, especially for library crates, as features are additive globally.
+
 ```
 [dependencies]
 catboost = { git = "https://github.com/catboost/catboost", features = ["static-link"] }
 ```
+
+Windows-specific issues of static linking:
+
+  - Note that the underlying `catboostmodel` library only supports static linking to CRT library on Windows for now. See https://github.com/catboost/catboost/issues/3312.
+    It is not the default setting for Rust builds in general, you have to enable [target feature `crt-static`](https://rust-lang.github.io/rfcs/1721-crt-static.html#specifying-dynamicstatic-c-runtime-linkage).
+
+  - Rust builds always link with the Release version of CRT library on Windows. See https://github.com/rust-lang/libs-team/issues/211 and https://github.com/rust-lang/rust/issues/39016
+
+    Debug builds of `catboostmodel` library are incompatible with linking to the Release version of CRT library on Windows, hence `catboostmodel` library will always be built in `Release` mode itself in this configuration.
+
 
 2. Now you can apply pretrained model in your code:
 ```rust
