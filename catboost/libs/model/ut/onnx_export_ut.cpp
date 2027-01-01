@@ -384,6 +384,11 @@ Y_UNIT_TEST_SUITE(TestOnnxExport) {
                 model.SetScaleAndBias({1., {}});
             }
             const auto importedModel = ExportToOnnxAndImport(model, &mapping);
+            UNIT_ASSERT_VALUES_EQUAL(importedModel.GetTreeCount(), model.GetTreeCount());
+            UNIT_ASSERT_DOUBLES_EQUAL(
+                importedModel.GetScaleAndBias().GetOneDimensionalBiasOrZero(),
+                model.GetScaleAndBias().GetOneDimensionalBiasOrZero(),
+                1e-6);
             CheckPredictionsEqual(model, *data->ObjectsData, importedModel, *data->ObjectsData);
         }
     }
@@ -417,6 +422,14 @@ Y_UNIT_TEST_SUITE(TestOnnxExport) {
         NOnnx::ConvertOnnxToCatboostModel(proto, &imported);
         UNIT_ASSERT_VALUES_EQUAL(imported.GetDimensionsCount(), 1);
         CheckPredictionsEqual(model, *data->ObjectsData, imported, *data->ObjectsData);
+
+        // Opposite sums outside the float32 range must not compare equal as infinities.
+        for (int offset : {0, originalWeights.size()}) {
+            weights.set_floats(offset, -std::numeric_limits<float>::max());
+            weights.set_floats(offset + 1, std::numeric_limits<float>::max());
+        }
+        UNIT_ASSERT_EXCEPTION_CONTAINS(
+            NOnnx::ConvertOnnxToCatboostModel(proto, &imported), TCatBoostException, "class weights");
     }
 
     Y_UNIT_TEST(TestMixedFeaturesModelExportImport) {

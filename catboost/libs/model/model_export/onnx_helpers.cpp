@@ -669,8 +669,7 @@ static void AddTree(
     i64 treeIdx,
     bool isClassifierModel,
     const TOnnxFeaturesLayout& layout,
-    TTreesAttributes* treesAttributes,
-    double binaryClassifierBias = 0.0) {
+    TTreesAttributes* treesAttributes) {
 
     i64 nodeIdx = 0;
 
@@ -752,16 +751,15 @@ static void AddTree(
                     ++leafValue;
                 }
             } else {
-                const float value = (float)(*leafValue + binaryClassifierBias);
                 treesAttributes->class_treeids->add_ints(treeIdx);
                 treesAttributes->class_nodeids->add_ints(nodeIdx);
                 treesAttributes->class_ids->add_ints(0);
-                treesAttributes->class_weights->add_floats(-value);
+                treesAttributes->class_weights->add_floats(-(float)*leafValue);
 
                 treesAttributes->class_treeids->add_ints(treeIdx);
                 treesAttributes->class_nodeids->add_ints(nodeIdx);
                 treesAttributes->class_ids->add_ints(1);
-                treesAttributes->class_weights->add_floats(value);
+                treesAttributes->class_weights->add_floats((float)*leafValue);
 
                 ++leafValue;
             }
@@ -802,8 +800,14 @@ void NCB::NOnnx::ConvertTreeToOnnxGraph(
     // ONNX Runtime can return binary class indices instead of the actual integer labels.
     const bool mapIntegerLabels = classLabelsInt64.size() == 2
         && (classLabelsInt64[0] != 0 || classLabelsInt64[1] != 1);
+    // A scalar base value is applied after the trees have been summed. Folding it
+    // into a float32 leaf can lose the bias when later trees cancel that leaf.
+    const auto& scaleAndBias = model.GetScaleAndBias();
+    const bool hasBias = !scaleAndBias.IsZeroBias();
     const bool explicitBinaryOutputs = trees.GetDimensionsCount() == 1 && hasClassLabels
-        && (mapIntegerLabels || model.GetBinClassProbabilityThreshold() != DEFAULT_BINCLASS_PROBABILITY_THRESHOLD);
+        && (hasBias || mapIntegerLabels
+            || model.GetBinClassProbabilityThreshold() != DEFAULT_BINCLASS_PROBABILITY_THRESHOLD);
+
     const bool isClassifierModel = !explicitBinaryOutputs && (hasClassLabels || trees.GetDimensionsCount() > 1);
     if (isClassifierModel) {
         treesNode->set_op_type("TreeEnsembleClassifier");
@@ -864,32 +868,19 @@ void NCB::NOnnx::ConvertTreeToOnnxGraph(
             onnxGraph->add_output()
         );
     }
-    auto scaleAndBias = model.GetScaleAndBias();
-    // ONNX Runtime's binary classifier handling of two base_values uses the first class's
-    // score for the second class. Folding the bias into one tree avoids that ambiguity.
-    const bool foldBinaryBias = isClassifierModel && trees.GetDimensionsCount() == 1 && trees.GetTreeCount() > 0;
-    TTreesAttributes treesAttributes(
-        isClassifierModel, !scaleAndBias.IsZeroBias() && !foldBinaryBias, treesNode->mutable_attribute());
 
-    if (!scaleAndBias.IsZeroBias() && !foldBinaryBias) {
-        if (isClassifierModel && (trees.GetDimensionsCount() == 1)) {
-            const float bias = float(scaleAndBias.GetOneDimensionalBias());
-            treesAttributes.base_values->add_floats(-bias);
-            treesAttributes.base_values->add_floats(bias);
-        } else {
-            auto bias = scaleAndBias.GetBiasRef();
-            size_t biasSize = bias.size();
-            CB_ENSURE_INTERNAL(
-                biasSize == trees.GetDimensionsCount(),
-            "Inappropriate dimension of bias, should be " << trees.GetDimensionsCount() << " or 0, found " << biasSize);
-            for (auto b : bias) {
-                treesAttributes.base_values->add_floats(b);
-            }
+    TTreesAttributes treesAttributes(isClassifierModel, hasBias, treesNode->mutable_attribute());
+    if (hasBias) {
+        const auto& bias = scaleAndBias.GetBiasRef();
+        CB_ENSURE_INTERNAL(
+            bias.size() == trees.GetDimensionsCount(),
+            "Inappropriate dimension of bias, should be " << trees.GetDimensionsCount() << " or 0, found " << bias.size());
+        for (auto value : bias) {
+            treesAttributes.base_values->add_floats(value);
         }
     }
     for (auto treeIdx : xrange(trees.GetTreeCount())) {
-        const double binaryClassifierBias = foldBinaryBias && treeIdx == 0 ? scaleAndBias.GetOneDimensionalBiasOrZero() : 0.0;
-        AddTree(trees, treeIdx, isClassifierModel, layout, &treesAttributes, binaryClassifierBias);
+        AddTree(trees, treeIdx, isClassifierModel, layout, &treesAttributes);
     }
 }
 
@@ -1360,6 +1351,15 @@ static THolder<TNonSymmetricTreeNode> BuildNonSymmetricTree(
 }
 
 
+static bool AreOppositeBinaryScores(double first, double second) {
+    // Class votes are float32. Unequal numbers of votes can yield slightly
+    // different sums in double, e.g. 0.1f + 0.2f versus 0.3f.
+    constexpr float maxScore = std::numeric_limits<float>::max();
+    return std::abs(first) <= maxScore && std::abs(second) <= maxScore
+        && static_cast<float>(first) == -static_cast<float>(second);
+}
+
+
 static void ConfigureSymmetricTrees(const onnx::GraphProto& onnxGraph, TFullModel* fullModel) {
     const onnx::NodeProto* treesNode = FindTreesNode(onnxGraph);
     const bool isClassifierModel = (treesNode->op_type() == "TreeEnsembleClassifier");
@@ -1398,7 +1398,7 @@ static void ConfigureSymmetricTrees(const onnx::GraphProto& onnxGraph, TFullMode
             for (auto& [nodeId, node] : tree) {
                 if (node.Type == EType::Leaf) {
                     CB_ENSURE(
-                        node.Values[0] == -node.Values[1],
+                        AreOppositeBinaryScores(node.Values[0], node.Values[1]),
                         "Binary LOGISTIC class weights must be opposite"
                     );
                     node.Values = {node.Values[1]};
@@ -1406,7 +1406,8 @@ static void ConfigureSymmetricTrees(const onnx::GraphProto& onnxGraph, TFullMode
             }
         }
         if (!bias.empty()) {
-            CB_ENSURE(bias.size() == 2 && bias[0] == -bias[1], "Binary LOGISTIC base values must be opposite");
+            CB_ENSURE(bias.size() == 2 && AreOppositeBinaryScores(bias[0], bias[1]),
+                      "Binary LOGISTIC base values must be opposite");
             bias = {bias[1]};
         }
     }

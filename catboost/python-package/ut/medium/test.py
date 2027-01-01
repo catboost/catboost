@@ -1953,6 +1953,31 @@ def test_onnx_binary_probabilities_with_bias(task_type, bias):
     )
 
 
+@pytest.mark.parametrize('leaf,bias', [(1e8, 1.), (1., 1e-8)])
+def test_onnx_binary_bias_after_tree_sum(leaf, bias):
+    onnx = pytest.importorskip('onnx')
+    ort = pytest.importorskip('onnxruntime')
+    features = np.arange(8, dtype=np.float32).reshape(-1, 1)
+    model = CatBoostClassifier(iterations=2, depth=1, verbose=False).fit(features, [0] * 4 + [1] * 4)
+    model.set_leaf_values(np.array([leaf, leaf, -leaf, -leaf]))
+    model.set_scale_and_bias(1., bias)
+    path = test_output_path(OUTPUT_ONNX_MODEL_PATH)
+    model.save_model(path, format='onnx')
+    onnx.checker.check_model(onnx.load(path), full_check=True)
+    session = ort.InferenceSession(path, providers=['CPUExecutionProvider'])
+    labels, probabilities = session.run(['label', 'probabilities'], {'features': features})
+    np.testing.assert_array_equal(labels, model.predict(features))
+    np.testing.assert_allclose([[row[0], row[1]] for row in probabilities], model.predict_proba(features), atol=1e-6)
+
+    imported = CatBoostClassifier().load_model(path, format='onnx')
+    assert imported.tree_count_ == model.tree_count_
+    np.testing.assert_allclose(imported.get_scale_and_bias(), model.get_scale_and_bias())
+    np.testing.assert_allclose(imported.predict(features, prediction_type='RawFormulaVal'),
+                               model.predict(features, prediction_type='RawFormulaVal'))
+    np.testing.assert_array_equal(imported.predict(features), labels)
+    np.testing.assert_allclose(imported.predict_proba(features), model.predict_proba(features), atol=1e-6)
+
+
 @pytest.mark.parametrize('bias', [-1.5, 0.0, 1.5])
 def test_onnx_import_binary_legacy_base_values(bias):
     onnx = pytest.importorskip('onnx')
@@ -2282,9 +2307,35 @@ def test_onnx_import_binary_class_weight_order(order):
     assert np.allclose(imported.predict_proba(features), model.predict_proba(features), atol=1e-6)
 
 
+def test_onnx_import_binary_asymmetric_votes():
+    onnx = pytest.importorskip('onnx')
+    ort = pytest.importorskip('onnxruntime')
+    features = np.array([[0.], [1.], [0.], [1.]], dtype=np.float32)
+    model = CatBoostClassifier(iterations=1, depth=1, verbose=False).fit(features, [0, 1, 0, 1])
+    model.set_leaf_values(np.array([0.3, -0.3]))
+    path = test_output_path(OUTPUT_ONNX_MODEL_PATH)
+    model.save_model(path, format='onnx')
+    proto = onnx.load(path)
+    del proto.metadata_props[:]
+    tree = next(node for node in proto.graph.node if node.op_type == 'TreeEnsembleClassifier')
+    attrs = {attr.name: attr for attr in tree.attribute}
+    attrs['class_treeids'].ints[:] = [0] * 6
+    attrs['class_nodeids'].ints[:] = [1, 1, 1, 2, 2, 2]
+    attrs['class_ids'].ints[:] = [0, 1, 1, 0, 1, 1]
+    attrs['class_weights'].floats[:] = [-0.3, 0.1, 0.2, 0.3, -0.1, -0.2]
+    onnx.checker.check_model(proto)
+    onnx.save(proto, path)
+    imported = CatBoostClassifier().load_model(path, format='onnx')
+    session = ort.InferenceSession(path, providers=['CPUExecutionProvider'])
+    probabilities = session.run(['probabilities'], {'features': features})[0]
+    np.testing.assert_allclose(imported.predict_proba(features), [[p[0], p[1]] for p in probabilities], atol=1e-6)
+    np.testing.assert_allclose(imported.predict(features, prediction_type='RawFormulaVal'),
+                               model.predict(features, prediction_type='RawFormulaVal'))
+
+
 @pytest.mark.parametrize('mutation, message', [
     ('class_ids', 'class id'), ('class_weights', 'class weights'), ('base_values', 'base values'),
-    ('class_labels', 'two class labels'),
+    ('class_labels', 'two class labels'), ('infinite_weights', 'class weights'), ('infinite_bias', 'base values'),
 ])
 def test_onnx_import_invalid_binary_scores(mutation, message):
     onnx = pytest.importorskip('onnx')
@@ -2301,6 +2352,10 @@ def test_onnx_import_invalid_binary_scores(mutation, message):
         attributes[mutation].floats[0] += 1.0
     elif mutation == 'class_labels':
         attributes['classlabels_int64s'].ints.append(2)
+    elif mutation == 'infinite_weights':
+        attributes['class_weights'].floats[:2] = [-np.inf, np.inf]
+    elif mutation == 'infinite_bias':
+        tree.attribute.append(onnx.helper.make_attribute('base_values', [-np.inf, np.inf]))
     else:
         tree.attribute.append(onnx.helper.make_attribute('base_values', [1.0, 1.0]))
     onnx.save(proto, path)
