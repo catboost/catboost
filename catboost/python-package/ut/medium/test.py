@@ -12886,8 +12886,8 @@ def test_onnx_binary_probability_threshold(task_type, features, label_kind, thre
     model.set_scale_and_bias(1, 0.75)
     model.set_probability_threshold(threshold)
     proto = convert_to_onnx_object(model, data=pool)
-    onnx.checker.check_model(proto)
-    assert {op.domain: op.version for op in proto.opset_import} == {'': 7, 'ai.onnx.ml': 2}
+    onnx.checker.check_model(proto, full_check=True)
+    assert {op.domain: op.version for op in proto.opset_import} == {'': 9, 'ai.onnx.ml': 2}
     options = ort.SessionOptions()
     options.intra_op_num_threads = 2
     session = ort.InferenceSession(proto.SerializeToString(), options, providers=['CPUExecutionProvider'])
@@ -12956,21 +12956,26 @@ def test_onnx_binary_threshold_extreme_scores(threshold, execution_provider):
         np.testing.assert_array_equal(session.run(['label'], {'features': data})[0], model.predict(data).ravel())
 
 
-def test_onnx_binary_threshold_summed_classifier():
-    pytest.importorskip('onnx')
+@pytest.mark.parametrize('classes', [[0, 1], [-5, 12], [12, -5]])
+def test_onnx_binary_threshold_summed_classifier(classes):
+    onnx = pytest.importorskip('onnx')
     ort = pytest.importorskip('onnxruntime')
     from catboost.utils import convert_to_onnx_object
 
     data = np.array([[0], [1], [0], [1]], dtype=np.float32)
-    base = CatBoostClassifier(iterations=1, depth=1, verbose=False, thread_count=1).fit(data, [0, 1, 0, 1])
+    base = CatBoostClassifier(iterations=1, depth=1, verbose=False, thread_count=1, class_names=classes)
+    base.fit(data, classes * 2)
     model = to_classifier(sum_models([base, base]))
-    model.set_probability_threshold(0.9)
-    proto = convert_to_onnx_object(model)
-    session = ort.InferenceSession(proto.SerializeToString(), providers=['CPUExecutionProvider'])
-    labels, probabilities = session.run(['label', 'probabilities'], {'features': data})
-    np.testing.assert_array_equal(labels, model.predict(data))
-    np.testing.assert_allclose([[row[label] for label in model.classes_] for row in probabilities],
-                               model.predict_proba(data), atol=1e-6)
+    for threshold in (0.5, 0.9, None):
+        model.set_probability_threshold(threshold)
+        proto = convert_to_onnx_object(model)
+        onnx.checker.check_model(proto, full_check=True)
+        session = ort.InferenceSession(proto.SerializeToString(), providers=['CPUExecutionProvider'])
+        assert [output.name for output in session.get_outputs()] == ['label', 'probabilities']
+        labels, probabilities = session.run(None, {'features': data})
+        np.testing.assert_array_equal(labels, model.predict(data))
+        np.testing.assert_allclose([[row[label] for label in model.classes_] for row in probabilities],
+                                   model.predict_proba(data), atol=1e-6)
 
 
 def test_onnx_binary_threshold_rounded_margin():
