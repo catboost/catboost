@@ -77,7 +77,7 @@ except ImportError:
     _polars_version = (0, 0)
 
 _polars_is_series_of_list_to_numpy_correct = _polars_version >= (1, 9)
-cdef bool_t _polars_categorical_dtype_has_categories_to_series = _polars_version >= (1, 39)
+cdef bool_t _polars_categorical_dtype_has_categories_to_series = hasattr(getattr(pl, 'Categories', None), 'to_series')
 cdef bool_t _polars_are_categories_global = _polars_version >= (2, 0)
 
 # pandas.NA singleton is available only since pandas 1.0.0
@@ -283,6 +283,7 @@ class MultiTargetCustomObjective:
 cdef extern from "<future>" namespace "std":
     cdef cppclass future[T]:
         bool_t valid() noexcept
+        void wait() except +ProcessException
         void get() except +ProcessException
 
 
@@ -4627,6 +4628,7 @@ cdef class _PoolBase:
         new_data_holders = []
         callbacks = []
         cdef TVector[future[void]] futures
+        cdef size_t future_idx
 
         if isinstance(data, FeaturesData):
             new_data_holders = data
@@ -4649,15 +4651,25 @@ cdef class _PoolBase:
                 py_builder_visitor
             )
         elif isinstance(data, pl.DataFrame):
-            _set_features_order_data_polars_data_frame(
-                data,
-                embedding_features_data is not None,
-                features_layout,
-                py_builder_visitor,
-                new_data_holders,
-                callbacks,
-                &futures
-            )
+            try:
+                _set_features_order_data_polars_data_frame(
+                    data,
+                    embedding_features_data is not None,
+                    features_layout,
+                    py_builder_visitor,
+                    new_data_holders,
+                    callbacks,
+                    &futures
+                )
+                for callback in callbacks:
+                    callback()
+            except BaseException:
+                # Keep the visitor and data holders alive until all workers finish.
+                # Use wait() to preserve the original Python exception if a worker also failed.
+                for future_idx in xrange(futures.size()):
+                    futures[future_idx].wait()
+                raise
+            WaitAll(futures)
         elif isinstance(data, scipy.sparse.spmatrix):
             new_data_holders = _set_features_order_data_scipy_sparse_matrix(
                 data,
@@ -4694,11 +4706,6 @@ cdef class _PoolBase:
             raise CatBoostError(
                 '[Internal error] wrong data type for _init_features_order_layout_pool: ' + type(data)
             )
-
-        for callback in callbacks:
-            callback()
-
-        WaitAll(futures)
 
         if embedding_features_data is not None:
             embedding_data_holders = _set_features_order_embedding_features_data(embedding_features_data, feature_names, features_layout, builder_visitor)
