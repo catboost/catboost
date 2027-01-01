@@ -2188,6 +2188,29 @@ def test_onnx_import_nonfinite_border(mode, border, missing_tracks_true):
         np.testing.assert_array_equal(model.predict(features.reshape(-1, 1)), np.where(routes, 2., 1.))
 
 
+@pytest.mark.parametrize('mode', ['BRANCH_GTE', 'BRANCH_LT'])
+def test_onnx_import_lowest_float_quantized(mode):
+    onnx = pytest.importorskip('onnx')
+    proto = _make_onnx_tree_for_attribute_tests(classifier=False)
+    attributes = {attr.name: attr for attr in proto.graph.node[0].attribute}
+    lowest = np.finfo(np.float32).min
+    attributes['nodes_modes'].strings[0] = mode.encode()
+    attributes['nodes_values'].floats[0] = lowest
+    path = test_output_path(OUTPUT_ONNX_MODEL_PATH)
+    onnx.save(proto, path)
+    model = CatBoostRegressor().load_model(path, format='onnx')
+
+    successor = np.nextafter(lowest, np.float32(0))
+    features = np.array([-np.inf, lowest, successor, np.nan], dtype=np.float32).reshape(-1, 1)
+    expected = [1., 2., 2., 1.] if mode == 'BRANCH_GTE' else [2., 1., 1., 1.]
+    np.testing.assert_array_equal(model.predict(features), expected)
+    borders = test_output_path('borders.tsv')
+    model.save_borders(borders)
+    pool = Pool(features)
+    pool.quantize(input_borders=borders)
+    np.testing.assert_array_equal(model.predict(pool), expected)
+
+
 @pytest.mark.parametrize('classifier', [False, True])
 @pytest.mark.parametrize('consistent', [False, True])
 def test_onnx_import_nan_routing_across_trees(classifier, consistent):
