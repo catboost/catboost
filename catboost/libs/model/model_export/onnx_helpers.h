@@ -17,13 +17,15 @@ namespace NCB {
         void InitMetadata(
             const TFullModel& model,
             const NJson::TJsonValue& userParameters,
-            onnx::ModelProto* onnxModel);
+            onnx::ModelProto* onnxModel,
+            bool useTreeEnsemble = false);
 
         void ConvertTreeToOnnxGraph(
             const TFullModel& model,
             const TMaybe<TString>& onnxGraphName, // "CatBoostModel" if not defined
             onnx::GraphProto* onnxGraph,
-            const THashMap<ui32, TString>* catFeaturesHashToString = nullptr);
+            const THashMap<ui32, TString>* catFeaturesHashToString = nullptr,
+            bool useTreeEnsemble = false);
 
         struct TOnnxNode {
             enum class EType {

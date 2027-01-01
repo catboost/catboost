@@ -86,7 +86,11 @@ namespace NCB {
         TStringInput is(userParametersJson);
         NJson::TJsonValue userParameters;
         NJson::ReadJsonTree(&is, &userParameters);
-        CB_ENSURE_SCALE_IDENTITY(model.GetScaleAndBias(), "exporting ONNX model");
+        const bool useTreeEnsemble = userParameters.Has("onnx_use_tree_ensemble") &&
+            userParameters["onnx_use_tree_ensemble"].GetBooleanSafe();
+        if (!useTreeEnsemble) {
+            CB_ENSURE_SCALE_IDENTITY(model.GetScaleAndBias(), "exporting ONNX model");
+        }
 
         CB_ENSURE(
             !model.HasTextFeatures(),
@@ -99,14 +103,14 @@ namespace NCB {
 
         onnx::ModelProto outModel;
 
-        NCB::NOnnx::InitMetadata(model, userParameters, &outModel);
+        NCB::NOnnx::InitMetadata(model, userParameters, &outModel, useTreeEnsemble);
 
         TMaybe<TString> graphName;
         if (userParameters.Has("onnx_graph_name")) {
             graphName = userParameters["onnx_graph_name"].GetStringSafe();
         }
 
-        NCB::NOnnx::ConvertTreeToOnnxGraph(model, graphName, outModel.mutable_graph(), catFeaturesHashToString);
+        NCB::NOnnx::ConvertTreeToOnnxGraph(model, graphName, outModel.mutable_graph(), catFeaturesHashToString, useTreeEnsemble);
 
         TString data = outModel.SerializeAsStringOrThrow();
         oStream->Write(data);
