@@ -13488,6 +13488,27 @@ def test_onnx_ctr_batch_hashing(values):
     np.testing.assert_array_equal(actual, expected)
 
 
+@pytest.mark.parametrize('dtype', ['uint64', 'UInt64'])
+def test_onnx_ctr_batch_hashing_pandas_unsigned(dtype):
+    from catboost.utils import get_cat_feature_hash, get_cat_feature_hashes
+
+    values = np.array([0, 2**63, 2**64 - 1], dtype=np.uint64)
+    column = pd.Series(values, dtype=dtype)
+    expected = np.array([get_cat_feature_hash(value) for value in values], dtype=np.int64)
+    np.testing.assert_array_equal(get_cat_feature_hashes(column), expected)
+    np.testing.assert_array_equal(get_cat_feature_hashes(pd.Index(column)), expected)
+    frame = pd.DataFrame({'large': column, 'text': ['a', 'b', 'c']})
+    np.testing.assert_array_equal(get_cat_feature_hashes(frame),
+                                  np.column_stack([expected, get_cat_feature_hashes(frame['text'])]))
+
+
+def test_onnx_ctr_batch_hashing_missing_unsigned():
+    from catboost.utils import get_cat_feature_hashes
+
+    with pytest.raises(CatBoostError, match='Missing values'):
+        get_cat_feature_hashes(pd.Series([1, None], dtype='UInt64'))
+
+
 @pytest.mark.parametrize('values', [
     ['a', None], [1, 1.5], [float('nan')], [2**63], np.array([1], dtype='datetime64[ns]'),
 ])
@@ -13551,3 +13572,18 @@ def test_onnx_ctr_shared_binary_threshold(execution_provider):
     model.set_probability_threshold(0.9)
     _, session = _onnx_ctr_session(model, execution_provider)
     _check_onnx_ctr_predictions(model, session, np.array([['a'], ['d'], ['unseen']], dtype=object))
+
+
+def test_onnx_ctr_summed_classifier_outputs():
+    onnx = pytest.importorskip('onnx')
+    codes = np.arange(32) % 6
+    data = codes[:, None].astype(str).astype(object)
+    base = CatBoostClassifier(iterations=7, depth=3, learning_rate=0.4, one_hot_max_size=1,
+                              thread_count=1, verbose=False).fit(data, codes >= 2, cat_features=[0])
+    model = to_classifier(sum_models([base, base]))
+    for threshold in (0.5, 0.9, None):
+        model.set_probability_threshold(threshold)
+        proto, session = _onnx_ctr_session(model)
+        onnx.checker.check_model(proto, full_check=True)
+        assert [out.name for out in session.get_outputs()] == ['label', 'probabilities']
+        _check_onnx_ctr_predictions(model, session, data)

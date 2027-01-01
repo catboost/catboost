@@ -2212,7 +2212,20 @@ def _get_cat_feature_hash(value):
 
 
 def _get_cat_feature_hashes(values):
-    cdef object objects = values if isinstance(values, np.ndarray) else np.asarray(values, dtype=object)
+    cdef object objects
+    if isinstance(values, pd.DataFrame):
+        # Converting a mixed frame at once can coerce uint64 to float or Python int.
+        objects = np.empty(values.shape, dtype=np.int64)
+        for column_idx, (_, column) in enumerate(values.items()):
+            objects[:, column_idx] = _get_cat_feature_hashes(column)
+        return objects
+    if isinstance(values, (pd.Series, pd.Index)) and values.dtype.kind == 'u':
+        # Preserve the unsigned scalar path for pandas, including nullable UInt64.
+        if values.hasnans:
+            raise CatBoostError("Missing values are not supported for categorical hashes")
+        objects = values.to_numpy(dtype=np.uint64)
+    else:
+        objects = values if isinstance(values, np.ndarray) else np.asarray(values, dtype=object)
     cdef object flat = np.ravel(objects)
     cdef np.ndarray[np.int64_t, ndim=1] result = np.empty(flat.size, dtype=np.int64)
     cdef TString text
