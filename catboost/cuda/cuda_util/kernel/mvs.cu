@@ -248,13 +248,24 @@ __global__ void MvsBootstrapRadixSortImpl(
     );
 }
 
+// More than one block can read a given seed. Update each seed once, after
+// all blocks have finished reading the previous state on this stream.
+template <int ITEMS_PER_THREAD>
+__global__ void AdvanceMvsSeeds(ui64* seeds, ui32 count) {
+    const ui32 i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count) {
+        ui64 seed = seeds[i];
+        seeds[i] = AdvanceSeed(&seed, ITEMS_PER_THREAD);
+    }
+}
+
 void MvsBootstrapRadixSort(
     const float takenFraction,
     const float lambda,
     float* weights,
     const float* ders,
     ui32 size,
-    const ui64* seeds,
+    ui64* seeds,
     ui32 seedSize,
     TCudaStream stream
 ) {
@@ -267,6 +278,10 @@ void MvsBootstrapRadixSort(
             takenFraction, lambda, weights, ders, size, seeds, seedSize
         );
     }
+    const ui32 usedSeedCount = min(seedSize, numBlocks * blockThreads);
+    AdvanceMvsSeeds<SCAN_ITEMS_PER_THREAD><<<CeilDivide(usedSeedCount, blockThreads), blockThreads, 0, stream>>>(
+        seeds, usedSeedCount
+    );
 }
 
 void CalculateMvsThreshold(

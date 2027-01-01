@@ -74,6 +74,34 @@ Y_UNIT_TEST_SUITE(TMvsThresholdCalculationTest) {
         }
     }
 
+    Y_UNIT_TEST(TestMvsDrawsAdvanceAndReplay) {
+        auto stopCudaManagerGuard = StartCudaManager();
+        TRandom random(224);
+        // A small seed pool exercises reuse by multiple blocks and a partial last block.
+        TVector<ui64> initialSeeds(512);
+        for (auto& seed : initialSeeds) {
+            seed = random.NextUniformL();
+        }
+        auto seeds = TSingleBuffer<ui64>::Create(TSingleMapping(0, initialSeeds.size()));
+        const auto mapping = TSingleMapping(0, 2 * 8192 + 257);
+        auto derivatives = TSingleBuffer<float>::Create(mapping);
+        auto weights = TSingleBuffer<float>::Create(mapping);
+        FillBuffer(derivatives, 1.0f);
+        const auto draw = [&]() {
+            MvsBootstrapRadixSort(seeds, weights, derivatives, 0.5f, 0.0f);
+            TVector<float> result;
+            weights.Read(result);
+            return result;
+        };
+        seeds.Write(initialSeeds);
+        const auto first = draw();
+        const auto second = draw();
+        UNIT_ASSERT(first != second);
+        seeds.Write(initialSeeds);
+        UNIT_ASSERT(first == draw());
+        UNIT_ASSERT(second == draw());
+    }
+
     Y_UNIT_TEST(TestMvsFullSampleWithZeroDerivatives) {
         auto stopCudaManagerGuard = StartCudaManager();
         auto seeds = TSingleBuffer<ui64>::Create(TSingleMapping(0, 256));
