@@ -377,7 +377,7 @@ bool THttpParser::DecodeContent(TString& decodedContent) const {
     return true;
 }
 
-void THttpParser::ApplyHeaderLine(const TStringBuf& name, const TStringBuf& val) {
+void THttpParser::ApplyHeaderLine(TStringBuf name, TStringBuf val) {
     if (AsciiEqualsIgnoreCase(name, TStringBuf("connection"))) {
         KeepAlive_ = AsciiEqualsIgnoreCase(val, TStringBuf("keep-alive"));
     } else if (AsciiEqualsIgnoreCase(name, TStringBuf("content-length"))) {

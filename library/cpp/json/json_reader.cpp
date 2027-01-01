@@ -580,6 +580,18 @@ namespace NJson {
                 return Impl.OnCloseArray();
             }
         };
+
+        template <class TStream>
+        bool ReadWithCallbacks(TStream& input, const TJsonReaderConfig& config, TJsonCallbacks& callbacks) {
+            TJsonCallbacksWrapper wrapper(callbacks);
+            rapidjson::Reader reader;
+            auto result = Read(config, reader, input, wrapper);
+            if (result.IsError()) {
+                callbacks.OnError(result.Offset(), PrintError(result));
+                return false;
+            }
+            return callbacks.OnEnd();
+        }
     } // namespace
 
     bool ReadJson(IInputStream* in, TJsonCallbacks* cbs) {
@@ -600,19 +612,13 @@ namespace NJson {
     }
 
     bool ReadJson(IInputStream* in, const TJsonReaderConfig* config, TJsonCallbacks* cbs) {
-        TJsonCallbacksWrapper wrapper(*cbs);
         TInputStreamWrapper is(*in);
+        return ReadWithCallbacks(is, *config, *cbs);
+    }
 
-        rapidjson::Reader reader;
-        auto result = Read(*config, reader, is, wrapper);
-
-        if (result.IsError()) {
-            cbs->OnError(result.Offset(), PrintError(result));
-
-            return false;
-        }
-
-        return cbs->OnEnd();
+    bool ReadJson(TStringBuf in, const TJsonReaderConfig* config, TJsonCallbacks* cbs) {
+        TStringBufStreamWrapper is(in);
+        return ReadWithCallbacks(is, *config, *cbs);
     }
 
     TJsonValue ReadJsonTree(IInputStream* in, bool throwOnError) {

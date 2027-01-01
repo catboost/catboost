@@ -46,6 +46,7 @@ namespace NCatboostCuda {
             , Type(other.GetType())
             , MetricName(other.ScoreMetricName())
             , NumClasses(other.NumClasses)
+            , Alpha(std::move(other.Alpha))
         {
         }
 
@@ -54,6 +55,7 @@ namespace NCatboostCuda {
             , Type(target.GetType())
             , MetricName(target.ScoreMetricName())
             , NumClasses(target.NumClasses)
+            , Alpha(target.Alpha.AsConstBuf())
         {
         }
 
@@ -154,6 +156,12 @@ namespace NCatboostCuda {
                 }
             } else if (targetOptions.GetLossFunction() == ELossFunction::MultiRMSE) {
                 NumClasses = dataProvider.TargetData->GetTargetDimension();
+            } else if (targetOptions.GetLossFunction() == ELossFunction::MultiQuantile) {
+                const auto alpha = NCatboostOptions::GetAlphaMultiQuantile(targetOptions.GetLossParamsMap());
+                NumClasses = alpha.size();
+                auto gpuAlpha = TMirrorBuffer<float>::Create(NCudaLib::TMirrorMapping(NumClasses));
+                gpuAlpha.Write(TVector<float>(alpha.begin(), alpha.end()));
+                Alpha = gpuAlpha.AsConstBuf();
             } else {
                 CB_ENSURE_INTERNAL(targetOptions.GetLossFunction() == ELossFunction::RMSEWithUncertainty,
                                 "dataProvider.TargetData must contain class count, or loss function must be RMSEWithUncertainty");
@@ -164,13 +172,14 @@ namespace NCatboostCuda {
             Type = targetOptions.GetLossFunction();
             MetricName = ToString(targetOptions);
 
-            CB_ENSURE(NumClasses > 1, "Only one class found, can't learn multiclass objective");
+            CB_ENSURE(Type == ELossFunction::MultiQuantile || NumClasses > 1, "Only one class found, can't learn multiclass objective");
         }
 
     private:
         ELossFunction Type = ELossFunction::PythonUserDefinedPerObject;
         TString MetricName;
         ui32 NumClasses = 0;
+        TMirrorBuffer<const float> Alpha;
     };
 
 }

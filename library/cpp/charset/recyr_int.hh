@@ -11,6 +11,9 @@
 #include "iconv.h"
 #include "wide.h"
 
+#include <array>
+#include <cstring>
+
 namespace NCodepagePrivate {
     inline RECODE_RESULT _recodeCopy(const char* in, char* out, size_t in_size, size_t out_size, size_t& in_readed, size_t& out_writed) {
         in_readed = in_size;
@@ -34,6 +37,31 @@ namespace NCodepagePrivate {
         const unsigned char* in_end = in_start + in_size;
         const unsigned char* out_start = (unsigned char*)out;
         const unsigned char* out_end = out_start + out_size;
+
+        // All csYandex code points fit in three UTF-8 bytes. Only use overlapping
+        // stores when the whole input fits; keep the usual partial-buffer semantics.
+        if (From == CODES_YANDEX && in_size >= 4 && in_size <= out_size / 3 &&
+            (out_end <= in_start || in_end <= out_start)) {
+            struct TEntry {
+                unsigned char Bytes[4] = {};
+                size_t Length = 0;
+            };
+            static const auto table = [cp] {
+                std::array<TEntry, 256> entries;
+                for (size_t i = 0; i < entries.size(); ++i) {
+                    WriteUTF8Char(cp->unicode[i], entries[i].Length, entries[i].Bytes);
+                }
+                return entries;
+            }();
+            // Each remaining byte produces at least one output byte. Leave the last
+            // three to the scalar loop so we never touch bytes beyond the result.
+            const char* stop = in + in_size - 3;
+            while (in != stop) {
+                const auto& entry = table[static_cast<unsigned char>(*in++)];
+                std::memcpy(out, entry.Bytes, sizeof(entry.Bytes));
+                out += entry.Length;
+            }
+        }
 
         size_t rune_len;
         RECODE_RESULT res = RECODE_OK;

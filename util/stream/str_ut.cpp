@@ -7,6 +7,76 @@
 template <typename T>
 const T ReturnConstTemp();
 
+Y_UNIT_TEST_SUITE(TStdStringStreamTest) {
+    Y_UNIT_TEST(ExtractAndReuse) {
+        TStdStringOutputStream out;
+        out.Reserve(512);
+        out << "item=" << 42;
+        const TString snapshot = out.ToTString();
+        out.Write("\0tail", 5);
+        UNIT_ASSERT_VALUES_EQUAL(snapshot, "item=42");
+        UNIT_ASSERT_VALUES_EQUAL(out.Size(), 12);
+        const char* data = out.Data();
+        const TString result = std::move(out).ToTString();
+        UNIT_ASSERT(result.data() == data);
+        UNIT_ASSERT_VALUES_EQUAL(result, TString("item=42\0tail", 12));
+        UNIT_ASSERT(out.Empty());
+        out << "again";
+        const std::string text = std::move(out).Str();
+        UNIT_ASSERT_VALUES_EQUAL(text, "again");
+        UNIT_ASSERT(out.Empty());
+    }
+
+    Y_UNIT_TEST(NextAndUndo) {
+        TStdStringOutputStream out;
+        out << "prefix";
+        out.Reserve(10);
+        char* ptr = nullptr;
+        const size_t size = out.Next(&ptr);
+        UNIT_ASSERT(size >= 10);
+        memcpy(ptr, "abc", 3);
+        out.Undo(size - 3);
+        out << '!';
+        UNIT_ASSERT_VALUES_EQUAL(out.Str(), "prefixabc!");
+    }
+
+    Y_UNIT_TEST(ReadToAndReadLine) {
+        TStdStringStream stream("\nabc\r\nleft:right");
+        TString line = "old";
+        UNIT_ASSERT_VALUES_EQUAL(stream.ReadLine(line), 1);
+        UNIT_ASSERT(line.empty());
+        UNIT_ASSERT_VALUES_EQUAL(stream.ReadLine(line), 5);
+        UNIT_ASSERT_VALUES_EQUAL(line, "abc");
+        UNIT_ASSERT_VALUES_EQUAL(stream.ReadTo(line, ':'), 5);
+        UNIT_ASSERT_VALUES_EQUAL(line, "left");
+        UNIT_ASSERT_VALUES_EQUAL(stream.ReadLine(line), 5);
+        UNIT_ASSERT_VALUES_EQUAL(line, "right");
+        UNIT_ASSERT_VALUES_EQUAL(stream.ReadLine(line), 0);
+        UNIT_ASSERT_VALUES_EQUAL(line, "right");
+        stream.Write("a\0b\n", 4);
+        UNIT_ASSERT_VALUES_EQUAL(stream.ReadLine(line), 4);
+        UNIT_ASSERT_VALUES_EQUAL(line, TString("a\0b", 3));
+    }
+
+    Y_UNIT_TEST(ReadAppendAndReset) {
+        TStdStringStream stream("one\ntwo");
+        TString line;
+        stream.ReadLine(line);
+        UNIT_ASSERT_VALUES_EQUAL(line, "one");
+        stream << " more";
+        TStdStringStream moved(std::move(stream));
+        UNIT_ASSERT_VALUES_EQUAL(moved.ReadAll(), "two more");
+        moved << '3';
+        UNIT_ASSERT_VALUES_EQUAL(moved.ReadAll(), "3");
+        UNIT_ASSERT_VALUES_EQUAL(std::move(moved).ToTString(), "one\ntwo more3");
+        moved << "new";
+        UNIT_ASSERT_VALUES_EQUAL(moved.ReadAll(), "new");
+        moved.Clear();
+        moved << "last";
+        UNIT_ASSERT_VALUES_EQUAL(moved.ReadAll(), "last");
+    }
+} // Y_UNIT_TEST_SUITE(TStdStringStreamTest)
+
 Y_UNIT_TEST_SUITE(TStringInputOutputTest) {
     Y_UNIT_TEST(Lvalue) {
         TString str = "Hello, World!";
