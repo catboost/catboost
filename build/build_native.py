@@ -362,6 +362,8 @@ def cross_build(
 
     final_build_opts = copy.copy(opts)
     final_build_opts.cmake_target_toolchain = cmake_target_toolchain
+    # Keep CMake's Conan provider on the same target profile as the initial install.
+    final_build_opts.conan_host_profile = conan_host_profile
     final_build_opts.native_built_tools_root_dir = native_built_tools_root_dir
 
     logging.info(f"Run build for target platform {opts.target_platform}")
